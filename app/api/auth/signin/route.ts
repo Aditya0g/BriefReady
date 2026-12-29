@@ -1,7 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import { SignInRequestSchema } from "@/lib/types";
-import { attachSessionCookie, signSessionToken } from "@/lib/auth";
-import { dbAuthenticateUser } from "@/lib/serverDb";
+import {
+  attachSessionCookie,
+  signAccountCertificate,
+  signSessionToken,
+  verifyAccountCertificate,
+} from "@/lib/auth";
+import {
+  dbAuthenticateUser,
+  dbRestoreUserFromCertificate,
+} from "@/lib/serverDb";
 
 export async function POST(request: NextRequest) {
   try {
@@ -20,14 +28,29 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const res = dbAuthenticateUser(parsed.data.email, parsed.data.password);
+    const normalizedEmail = parsed.data.email.trim().toLowerCase();
+
+    // If the server restarted or hit a cold serverless instance, restore the
+    // verified hashed account record from its signed certificate before checking password.
+    if (parsed.data.accountCert) {
+      const cert = verifyAccountCertificate(parsed.data.accountCert);
+      if (cert && cert.email === normalizedEmail) {
+        dbRestoreUserFromCertificate(cert);
+      }
+    }
+
+    const res = dbAuthenticateUser(normalizedEmail, parsed.data.password);
     if (!res.ok) {
-      return NextResponse.json({ error: res.error }, { status: 401 });
+      return NextResponse.json(
+        { error: res.error, code: res.code },
+        { status: res.status }
+      );
     }
 
     const token = signSessionToken(res.session);
+    const accountCert = signAccountCertificate(res.userRecord);
     const session = { ...res.session, token };
-    const response = NextResponse.json({ session, token });
+    const response = NextResponse.json({ session, token, accountCert });
     attachSessionCookie(response, token);
     return response;
   } catch (err) {

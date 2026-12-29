@@ -9,7 +9,7 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { loadSettings, saveSettings } from "@/lib/storage";
+import { loadSettings, saveSettings, signInLocalAccount } from "@/lib/storage";
 import { SEED_SERVICES } from "@/lib/marketplaceSeed";
 import type {
   AppSettings,
@@ -22,6 +22,7 @@ import type {
   ConversationThread,
   MarketplaceOrder,
   OrderMilestone,
+  OrderStatus,
   ServiceItem,
   ThemeMode,
   TierKey,
@@ -35,6 +36,8 @@ import {
 } from "@/components/ui/Toast";
 
 const AUTH_KEY = "briefready_auth_v3";
+const ACCOUNT_CERTS_KEY = "briefready_account_certs_v3";
+export const LAST_EMAIL_KEY = "briefready_last_email_v3";
 const POLL_INTERVAL_MS = 5000;
 const FOCUS_DEBOUNCE_MS = 2500;
 const MUTATION_GRACE_MS = 1500;
@@ -63,7 +66,10 @@ interface AppContextValue {
   signIn: (
     email: string,
     password: string
-  ) => Promise<{ ok: true; session: UserSession } | { ok: false; error: string }>;
+  ) => Promise<
+    | { ok: true; session: UserSession }
+    | { ok: false; error: string; code?: string }
+  >;
   signUp: (
     name: string,
     email: string,
@@ -232,6 +238,27 @@ function removeLocalKey(key: string) {
   }
 }
 
+function readAccountCert(email: string): string | undefined {
+  const map = readLocalJson<Record<string, string>>(ACCOUNT_CERTS_KEY, {});
+  return map[email.trim().toLowerCase()];
+}
+
+function saveAccountCert(email: string, cert?: string) {
+  if (!cert) return;
+  const map = readLocalJson<Record<string, string>>(ACCOUNT_CERTS_KEY, {});
+  map[email.trim().toLowerCase()] = cert;
+  writeLocalJson(ACCOUNT_CERTS_KEY, map);
+}
+
+function saveLastEmail(email: string) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(LAST_EMAIL_KEY, email.trim().toLowerCase());
+  } catch {
+    // ignore
+  }
+}
+
 function formatNowTime(): string {
   return new Date().toLocaleTimeString([], {
     hour: "numeric",
@@ -263,6 +290,138 @@ function threadsFingerprint(list: ConversationThread[]): string {
     .join("|");
 }
 
+const ORDER_STATUS_RANK: Record<OrderStatus, number> = {
+  draft: 0,
+  proposed: 1,
+  active: 2,
+  review: 3,
+  completed: 4,
+};
+
+function mergeClientBriefs(
+  remote: Brief[],
+  local: Brief[],
+  userId: string,
+  deletedIds: Set<string>
+): { merged: Brief[]; missingForServer: Brief[] } {
+  const remoteById = new Map(remote.map((b) => [b.id, b]));
+  const mergedMap = new Map(remote.map((b) => [b.id, b]));
+  const missingForServer: Brief[] = [];
+
+  for (const b of local) {
+    if (b.isDemo || deletedIds.has(b.id)) continue;
+    const isParticipant =
+      b.ownerId === userId ||
+      b.giverId === userId ||
+      b.assignedDoerId === userId;
+    if (!isParticipant) continue;
+
+    const r = remoteById.get(b.id);
+    if (!r) {
+      mergedMap.set(b.id, b);
+      missingForServer.push(b);
+    } else if ((b.updatedAt || "") > (r.updatedAt || "")) {
+      mergedMap.set(b.id, b);
+      missingForServer.push(b);
+    }
+  }
+
+  const merged = Array.from(mergedMap.values()).sort((a, b) =>
+    (b.updatedAt || "").localeCompare(a.updatedAt || "")
+  );
+  return { merged, missingForServer };
+}
+
+function mergeClientOrders(
+  remote: MarketplaceOrder[],
+  local: MarketplaceOrder[],
+  userId: string
+): { merged: MarketplaceOrder[]; missingForServer: MarketplaceOrder[] } {
+  const remoteById = new Map(remote.map((o) => [o.id, o]));
+  const mergedMap = new Map(remote.map((o) => [o.id, o]));
+  const missingForServer: MarketplaceOrder[] = [];
+
+  for (const o of local) {
+    if (o.isDemo) continue;
+    if (o.giverId !== userId && o.doerId !== userId) continue;
+
+    const r = remoteById.get(o.id);
+    if (!r) {
+      mergedMap.set(o.id, o);
+      missingForServer.push(o);
+    } else {
+      const localRank = ORDER_STATUS_RANK[o.status] ?? 0;
+      const remoteRank = ORDER_STATUS_RANK[r.status] ?? 0;
+      const localDeliv = o.deliveries?.length ?? 0;
+      const remoteDeliv = r.deliveries?.length ?? 0;
+      if (localRank > remoteRank || localDeliv > remoteDeliv) {
+        mergedMap.set(o.id, o);
+        missingForServer.push(o);
+      }
+    }
+  }
+
+  return { merged: Array.from(mergedMap.values()), missingForServer };
+}
+
+function mergeClientThreads(
+  remote: ConversationThread[],
+  local: ConversationThread[],
+  userId: string
+): { merged: ConversationThread[]; missingForServer: ConversationThread[] } {
+  const remoteById = new Map(remote.map((t) => [t.id, t]));
+  const mergedMap = new Map(remote.map((t) => [t.id, t]));
+  const missingForServer: ConversationThread[] = [];
+
+  for (const t of local) {
+    if (t.isDemo) continue;
+    const isParticipant = Boolean(
+      t.participantIds?.includes(userId) ||
+        t.giverId === userId ||
+        t.doerId === userId
+    );
+    if (!isParticipant) continue;
+
+    const r = remoteById.get(t.id);
+    if (!r) {
+      mergedMap.set(t.id, t);
+      missingForServer.push(t);
+    } else {
+      const remoteMsgIds = new Set(r.messages.map((m) => m.id));
+      const extraMsgs = t.messages.filter((m) => !remoteMsgIds.has(m.id));
+      let hasNewerOfferState = false;
+      const mergedMessages = r.messages.map((rm) => {
+        if (!rm.offer) return rm;
+        const lm = t.messages.find((m) => m.id === rm.id);
+        if (
+          lm?.offer &&
+          (lm.offer.status === "accepted" || lm.offer.status === "declined") &&
+          lm.offer.status !== rm.offer.status
+        ) {
+          hasNewerOfferState = true;
+          return { ...rm, offer: { ...rm.offer, ...lm.offer } };
+        }
+        return rm;
+      });
+      if (extraMsgs.length > 0 || hasNewerOfferState) {
+        const unioned: ConversationThread = {
+          ...r,
+          orderId: r.orderId ?? t.orderId,
+          briefId: r.briefId ?? t.briefId,
+          participantIds: Array.from(
+            new Set([...(r.participantIds ?? []), ...(t.participantIds ?? [])])
+          ),
+          messages: [...mergedMessages, ...extraMsgs],
+        };
+        mergedMap.set(t.id, unioned);
+        missingForServer.push(unioned);
+      }
+    }
+  }
+
+  return { merged: Array.from(mergedMap.values()), missingForServer };
+}
+
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [session, setSessionState] = useState<UserSession | null>(null);
   const [authReady, setAuthReady] = useState(false);
@@ -278,11 +437,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const sessionRef = useRef<UserSession | null>(null);
   const tokenRef = useRef<string | null>(null);
+  const authEpochRef = useRef(0);
   const lastRevRef = useRef<number>(-1);
   const pollInFlightRef = useRef(false);
   const lastFocusSyncRef = useRef(0);
   const pendingMutationsRef = useRef(0);
   const lastMutationAtRef = useRef(0);
+  const deletedBriefIdsRef = useRef<Set<string>>(new Set());
+  const lastHydrateFpRef = useRef("");
 
   const briefsFpRef = useRef("");
   const ordersFpRef = useRef("");
@@ -371,6 +533,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const clearInMemoryUserData = useCallback(() => {
     lastRevRef.current = -1;
+    lastHydrateFpRef.current = "";
     briefsFpRef.current = "";
     ordersFpRef.current = "";
     threadsFpRef.current = "";
@@ -418,6 +581,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         name: nextSession.name,
         role: nextSession.role,
         isGuest: nextSession.isGuest,
+        token: effectiveToken ?? undefined,
         signedInAt: nextSession.signedInAt,
       };
       const prevUserId = sessionRef.current?.id;
@@ -459,15 +623,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           cache: "no-store",
           headers: authHeaders(),
         });
-        if (res.status === 401) {
-          // Token expired/invalid — clear cleanly
-          sessionRef.current = null;
-          tokenRef.current = null;
-          removeLocalKey(AUTH_KEY);
-          setSessionState(null);
-          clearInMemoryUserData();
-          return;
-        }
+        // Never forcibly sign out an active user from a background poll
         if (!res.ok) return;
         const data = (await res.json()) as {
           unchanged?: boolean;
@@ -484,14 +640,106 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
         if (data.unchanged) return;
 
+        const missingBriefs: Brief[] = [];
+        const missingOrders: MarketplaceOrder[] = [];
+        const missingThreads: ConversationThread[] = [];
+
         if (Array.isArray(data.briefs)) {
-          applyBriefsIfChanged(data.briefs, targetUserId);
+          const { merged, missingForServer } = mergeClientBriefs(
+            data.briefs,
+            briefsRef.current,
+            targetUserId,
+            deletedBriefIdsRef.current
+          );
+          missingBriefs.push(...missingForServer);
+          applyBriefsIfChanged(merged, targetUserId);
         }
         if (Array.isArray(data.orders)) {
-          applyOrdersIfChanged(data.orders, targetUserId);
+          const { merged, missingForServer } = mergeClientOrders(
+            data.orders,
+            ordersRef.current,
+            targetUserId
+          );
+          missingOrders.push(...missingForServer);
+          applyOrdersIfChanged(merged, targetUserId);
         }
         if (Array.isArray(data.threads)) {
-          applyThreadsIfChanged(data.threads, targetUserId);
+          const { merged, missingForServer } = mergeClientThreads(
+            data.threads,
+            threadsRef.current,
+            targetUserId
+          );
+          missingThreads.push(...missingForServer);
+          applyThreadsIfChanged(merged, targetUserId);
+        }
+
+        // Silently re-hydrate any local briefs, orders, or threads missing on a cold serverless Lambda
+        if (
+          missingBriefs.length > 0 ||
+          missingOrders.length > 0 ||
+          missingThreads.length > 0
+        ) {
+          const hydrateFp = `${briefsFingerprint(missingBriefs)}#${ordersFingerprint(
+            missingOrders
+          )}#${threadsFingerprint(missingThreads)}`;
+          if (hydrateFp !== lastHydrateFpRef.current) {
+            lastHydrateFpRef.current = hydrateFp;
+            void fetch("/api/sync", {
+              method: "POST",
+              headers: authHeaders({ "Content-Type": "application/json" }),
+              body: JSON.stringify({
+                briefs: missingBriefs,
+                orders: missingOrders,
+                threads: missingThreads,
+              }),
+            })
+              .then(async (r) => {
+                if (!r.ok) return;
+                const hydrated = (await r.json()) as {
+                  rev?: number;
+                  briefs?: Brief[];
+                  orders?: MarketplaceOrder[];
+                  threads?: ConversationThread[];
+                };
+                if (
+                  sessionRef.current?.id !== targetUserId ||
+                  pendingMutationsRef.current > 0
+                ) {
+                  return;
+                }
+                if (typeof hydrated.rev === "number") {
+                  lastRevRef.current = hydrated.rev;
+                }
+                if (Array.isArray(hydrated.briefs)) {
+                  const res = mergeClientBriefs(
+                    hydrated.briefs,
+                    briefsRef.current,
+                    targetUserId,
+                    deletedBriefIdsRef.current
+                  );
+                  applyBriefsIfChanged(res.merged, targetUserId);
+                }
+                if (Array.isArray(hydrated.orders)) {
+                  const res = mergeClientOrders(
+                    hydrated.orders,
+                    ordersRef.current,
+                    targetUserId
+                  );
+                  applyOrdersIfChanged(res.merged, targetUserId);
+                }
+                if (Array.isArray(hydrated.threads)) {
+                  const res = mergeClientThreads(
+                    hydrated.threads,
+                    threadsRef.current,
+                    targetUserId
+                  );
+                  applyThreadsIfChanged(res.merged, targetUserId);
+                }
+              })
+              .catch(() => {
+                lastHydrateFpRef.current = "";
+              });
+          }
         }
       } catch {
         // Silent transient network failure
@@ -504,7 +752,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       applyBriefsIfChanged,
       applyOrdersIfChanged,
       applyThreadsIfChanged,
-      clearInMemoryUserData,
     ]
   );
 
@@ -523,66 +770,67 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, [syncNow]);
 
-  // Initial bootstrap: restore settings, verify auth session with server
+  // Initial bootstrap: restore settings and local session instantly, verify quietly in background
   useEffect(() => {
     const initialSettings = loadSettings();
     applyThemeToDom(initialSettings.theme);
 
     const storedAuth = readLocalJson<StoredAuth | null>(AUTH_KEY, null);
+    const mountEpoch = authEpochRef.current;
 
     let cancelled = false;
     const frame = window.requestAnimationFrame(() => {
-      if (cancelled) return;
+      if (cancelled || mountEpoch !== authEpochRef.current) return;
       setSettingsState(initialSettings);
 
       if (storedAuth?.session && storedAuth.token) {
-        sessionRef.current = storedAuth.session;
+        const hydratedSession: UserSession = {
+          ...storedAuth.session,
+          token: storedAuth.token,
+        };
+        sessionRef.current = hydratedSession;
         tokenRef.current = storedAuth.token;
-        setSessionState(storedAuth.session);
-        loadUserCache(storedAuth.session.id);
+        setSessionState(hydratedSession);
+        loadUserCache(hydratedSession.id);
       }
+      // Mark authReady immediately so returning users never wait on network or flicker
+      setAuthReady(true);
 
       const headers: Record<string, string> = {};
       if (storedAuth?.token) {
         headers.Authorization = `Bearer ${storedAuth.token}`;
       }
 
-      Promise.all([
-        fetch("/api/services", { cache: "no-store" })
-          .then((r) => (r.ok ? r.json() : null))
-          .catch(() => null),
-        storedAuth?.token
-          ? fetch("/api/auth/me", { cache: "no-store", headers })
-              .then((r) => (r.ok ? r.json() : null))
-              .catch(() => null)
-          : Promise.resolve({ session: null }),
-      ]).then(([svcData, meData]) => {
-        if (cancelled) return;
-        if (svcData && Array.isArray(svcData.services)) {
-          setServices(svcData.services);
-        }
-        if (meData && meData.session) {
-          applyAuthenticatedSession(meData.session, meData.session.token);
-          setAuthReady(true);
-          void syncNow(true);
-        } else {
-          if (storedAuth?.token) {
-            removeLocalKey(AUTH_KEY);
+      void fetch("/api/services", { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((svcData) => {
+          if (cancelled) return;
+          if (svcData && Array.isArray(svcData.services)) {
+            setServices(svcData.services);
           }
-          sessionRef.current = null;
-          tokenRef.current = null;
-          setSessionState(null);
-          clearInMemoryUserData();
-          setAuthReady(true);
-        }
-      });
+        })
+        .catch(() => {});
+
+      if (storedAuth?.token) {
+        void fetch("/api/auth/me", { cache: "no-store", headers })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((meData) => {
+            if (cancelled || mountEpoch !== authEpochRef.current) return;
+            if (meData && meData.session) {
+              applyAuthenticatedSession(meData.session, meData.session.token);
+              void syncNow(true);
+            }
+            // Never wipe storedAuth on transient/cold-start responses; user explicitly signs out
+          })
+          .catch(() => {});
+      }
     });
 
     return () => {
       cancelled = true;
       window.cancelAnimationFrame(frame);
     };
-  }, [applyAuthenticatedSession, clearInMemoryUserData, loadUserCache, syncNow]);
+  }, [applyAuthenticatedSession, loadUserCache, syncNow]);
 
   // Revision-gated background sync (ONLY when signed in & tab visible)
   useEffect(() => {
@@ -618,6 +866,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const setSession = useCallback(
     (next: UserSession | null) => {
+      authEpochRef.current += 1;
       if (!next) {
         sessionRef.current = null;
         tokenRef.current = null;
@@ -636,25 +885,72 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     async (
       email: string,
       password: string
-    ): Promise<{ ok: true; session: UserSession } | { ok: false; error: string }> => {
+    ): Promise<
+      | { ok: true; session: UserSession }
+      | { ok: false; error: string; code?: string }
+    > => {
+      const cleanEmail = email.trim().toLowerCase();
+      const accountCert = readAccountCert(cleanEmail);
       try {
         const res = await fetch("/api/auth/signin", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ email, password }),
+          body: JSON.stringify({ email: cleanEmail, password, accountCert }),
         });
         const data = (await res.json()) as {
           session?: UserSession;
           token?: string;
+          accountCert?: string;
           error?: string;
+          code?: string;
         };
-        if (!res.ok || !data.session || !data.token) {
-          return { ok: false, error: data.error ?? "Incorrect email or password." };
+
+        if (res.ok && data.session && data.token) {
+          authEpochRef.current += 1;
+          saveAccountCert(cleanEmail, data.accountCert);
+          saveLastEmail(cleanEmail);
+          clearInMemoryUserData();
+          applyAuthenticatedSession(data.session, data.token);
+          await syncNow(true);
+          return { ok: true, session: data.session };
         }
-        clearInMemoryUserData();
-        applyAuthenticatedSession(data.session, data.token);
-        await syncNow(true);
-        return { ok: true, session: data.session };
+
+        // Seamless migration for legacy local-only browser accounts
+        if (data.code === "USER_NOT_FOUND") {
+          const legacy = await signInLocalAccount(cleanEmail, password);
+          if (legacy.ok) {
+            const migrateRes = await fetch("/api/auth/signup", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                name: legacy.session.name,
+                email: cleanEmail,
+                password,
+                role: legacy.session.role,
+              }),
+            });
+            const migrated = (await migrateRes.json()) as {
+              session?: UserSession;
+              token?: string;
+              accountCert?: string;
+            };
+            if (migrateRes.ok && migrated.session && migrated.token) {
+              authEpochRef.current += 1;
+              saveAccountCert(cleanEmail, migrated.accountCert);
+              saveLastEmail(cleanEmail);
+              clearInMemoryUserData();
+              applyAuthenticatedSession(migrated.session, migrated.token);
+              await syncNow(true);
+              return { ok: true, session: migrated.session };
+            }
+          }
+        }
+
+        return {
+          ok: false,
+          error: data.error ?? "Incorrect email or password.",
+          code: data.code,
+        };
       } catch {
         return { ok: false, error: "Network error. Please try again." };
       }
@@ -669,20 +965,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       password: string,
       nextRole: UserRole
     ): Promise<{ ok: true; session: UserSession } | { ok: false; error: string }> => {
+      const cleanEmail = email.trim().toLowerCase();
       try {
         const res = await fetch("/api/auth/signup", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name, email, password, role: nextRole }),
+          body: JSON.stringify({ name, email: cleanEmail, password, role: nextRole }),
         });
         const data = (await res.json()) as {
           session?: UserSession;
           token?: string;
+          accountCert?: string;
           error?: string;
         };
         if (!res.ok || !data.session || !data.token) {
           return { ok: false, error: data.error ?? "Could not create account." };
         }
+        authEpochRef.current += 1;
+        saveAccountCert(cleanEmail, data.accountCert);
+        saveLastEmail(cleanEmail);
         clearInMemoryUserData();
         applyAuthenticatedSession(data.session, data.token);
         await syncNow(true);
@@ -709,6 +1010,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             session: UserSession;
             token: string;
           };
+          authEpochRef.current += 1;
           clearInMemoryUserData();
           applyAuthenticatedSession(data.session, data.token);
           await syncNow(true);
@@ -717,6 +1019,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       } catch {
         // Fallback below
       }
+      authEpochRef.current += 1;
       const fallback: UserSession = {
         id: existingGuestId ?? `guest-${Date.now().toString(36)}`,
         email: "guest@local",
@@ -744,6 +1047,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
 
   const signOut = useCallback(async () => {
+    authEpochRef.current += 1;
     try {
       await fetch("/api/auth/signout", { method: "POST" });
     } catch {
@@ -777,6 +1081,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const syncBrief = useCallback(
     async (brief: Brief): Promise<boolean> => {
       if (!sessionRef.current) return false;
+      deletedBriefIdsRef.current.delete(brief.id);
       const stamped: Brief = {
         ...brief,
         ownerId: brief.ownerId ?? sessionRef.current.id,
@@ -829,6 +1134,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const removeBrief = useCallback(
     async (id: string): Promise<boolean> => {
+      deletedBriefIdsRef.current.add(id);
       const prevBriefs = briefsRef.current;
       applyBriefsIfChanged(prevBriefs.filter((b) => b.id !== id));
 
@@ -1050,11 +1356,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     ): Promise<MarketplaceOrder | null> => {
       markMutationStart();
+      const orderSnapshot = ordersRef.current.find((o) => o.id === orderId);
+      const briefSnapshot = orderSnapshot?.briefId
+        ? briefsRef.current.find((b) => b.id === orderSnapshot.briefId)
+        : undefined;
       try {
         const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}`, {
           method: "PATCH",
           headers: authHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({ action, ...patch }),
+          body: JSON.stringify({
+            action,
+            ...patch,
+            orderSnapshot,
+            briefSnapshot,
+          }),
         });
         const data = (await res.json()) as {
           order?: MarketplaceOrder;
@@ -1068,8 +1383,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           return null;
         }
         if (typeof data.rev === "number") lastRevRef.current = data.rev;
+        const existsLocally = ordersRef.current.some(
+          (o) => o.id === data.order!.id
+        );
         applyOrdersIfChanged(
-          ordersRef.current.map((o) => (o.id === data.order!.id ? data.order! : o))
+          existsLocally
+            ? ordersRef.current.map((o) =>
+                o.id === data.order!.id ? data.order! : o
+              )
+            : [data.order!, ...ordersRef.current]
         );
         if (Array.isArray(data.threads)) {
           applyThreadsIfChanged(data.threads);
@@ -1253,6 +1575,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               ...input,
               clientMessageId,
               text: fallbackText,
+              fullThreadSnapshot: existingThread,
             }),
           }
         );
@@ -1307,13 +1630,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       action: "accept" | "decline"
     ): Promise<{ thread: ConversationThread; order?: MarketplaceOrder } | null> => {
       markMutationStart();
+      const fullThreadSnapshot = threadsRef.current.find(
+        (t) => t.id === threadId
+      );
       try {
         const res = await fetch(
           `/api/threads/${encodeURIComponent(threadId)}/accept-offer`,
           {
             method: "POST",
             headers: authHeaders({ "Content-Type": "application/json" }),
-            body: JSON.stringify({ messageId, action }),
+            body: JSON.stringify({ messageId, action, fullThreadSnapshot }),
           }
         );
         const data = (await res.json()) as {
@@ -1381,7 +1707,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           {
             method: "POST",
             headers: authHeaders(extra),
-            body: JSON.stringify({}),
+            body: JSON.stringify({ fullThreadSnapshot: current }),
           }
         );
         if (!res.ok) return null;

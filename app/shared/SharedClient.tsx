@@ -54,32 +54,48 @@ export default function SharedClient() {
   useEffect(() => {
     let cancelled = false;
 
+    const applyLoadedPayload = (loaded: SharePayload) => {
+      if (cancelled) return;
+      setPayload(loaded);
+      const b = loaded.brief;
+      setCustomTitle(
+        b.clientName && !b.title.toLowerCase().includes(b.clientName.toLowerCase())
+          ? `${b.clientName} — ${b.title}`
+          : b.title
+      );
+      const existing =
+        briefs.find((item) => item.id === b.id) ?? loadBriefById(b.id);
+      setExistingBrief(existing);
+    };
+
     const load = async () => {
+      const hash = window.location.hash;
+      const tryHashFallback = async (): Promise<boolean> => {
+        if (!hash || !hash.includes("data=")) return false;
+        const decoded = await decodeShareHash(hash);
+        if (decoded.ok) {
+          applyLoadedPayload(decoded.payload);
+          return true;
+        }
+        return false;
+      };
+
       if (code) {
         try {
           const res = await fetch(`/api/share/${encodeURIComponent(code)}`);
-          if (!res.ok) {
-            if (!cancelled) setError("Share link not found.");
-            return;
+          if (res.ok) {
+            const data = (await res.json()) as { payload?: SharePayload };
+            if (data.payload) {
+              applyLoadedPayload(data.payload);
+              return;
+            }
           }
-          const data = (await res.json()) as { payload?: SharePayload };
-          if (!data.payload) {
-            if (!cancelled) setError("Invalid share link.");
-            return;
-          }
+          if (await tryHashFallback()) return;
           if (!cancelled) {
-            setPayload(data.payload);
-            const b = data.payload.brief;
-            setCustomTitle(
-              b.clientName && !b.title.toLowerCase().includes(b.clientName.toLowerCase())
-                ? `${b.clientName} — ${b.title}`
-                : b.title
-            );
-            const existing =
-              briefs.find((item) => item.id === b.id) ?? loadBriefById(b.id);
-            setExistingBrief(existing);
+            setError(res.ok ? "Invalid share link." : "Share link not found.");
           }
         } catch {
+          if (await tryHashFallback()) return;
           if (!cancelled) setError("Could not load share link.");
         } finally {
           if (!cancelled) setLoading(false);
@@ -87,22 +103,12 @@ export default function SharedClient() {
         return;
       }
 
-      const hash = window.location.hash;
       const res = await decodeShareHash(hash);
       if (cancelled) return;
       if (!res.ok) {
         setError(res.error);
       } else {
-        setPayload(res.payload);
-        const b = res.payload.brief;
-        setCustomTitle(
-          b.clientName && !b.title.toLowerCase().includes(b.clientName.toLowerCase())
-            ? `${b.clientName} — ${b.title}`
-            : b.title
-        );
-        const existing =
-          briefs.find((item) => item.id === b.id) ?? loadBriefById(b.id);
-        setExistingBrief(existing);
+        applyLoadedPayload(res.payload);
       }
       setLoading(false);
     };

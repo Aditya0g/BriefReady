@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getRequestUser } from "@/lib/auth";
+import { ReplyThreadRequestSchema } from "@/lib/types";
 import {
   dbAppendSpecialistReplyForUser,
+  dbEnsureThreadSnapshotForUser,
   dbGetBriefRaw,
   dbGetOrderForUser,
   dbGetRevision,
   dbGetService,
-  dbGetThreadForUser,
 } from "@/lib/serverDb";
 import { generateSpecialistReply } from "@/lib/specialistResponder";
 
@@ -20,7 +21,13 @@ export async function POST(
       return NextResponse.json({ error: "Sign in required." }, { status: 401 });
     }
     const { id } = await context.params;
-    const thread = dbGetThreadForUser(id, user);
+    const body = await request.json().catch(() => ({}));
+    const parsed = ReplyThreadRequestSchema.safeParse(body);
+    const thread = dbEnsureThreadSnapshotForUser(
+      id,
+      parsed.success ? parsed.data.fullThreadSnapshot : undefined,
+      user
+    );
     if (!thread) {
       return NextResponse.json({ error: "Thread not found." }, { status: 404 });
     }

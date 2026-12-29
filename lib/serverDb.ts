@@ -5,7 +5,11 @@ import crypto from "node:crypto";
 import { createSeedBriefs } from "./seed";
 import { SEED_ORDERS, SEED_SERVICES, SEED_THREADS } from "./marketplaceSeed";
 import { ASSETS } from "./assets";
-import { hashPasswordServer, verifyPasswordServer } from "./auth";
+import {
+  hashPasswordServer,
+  verifyPasswordServer,
+  type AccountCertificatePayload,
+} from "./auth";
 import {
   buildMilestonesFromBrief,
   countBlockingOpen,
@@ -17,6 +21,7 @@ import {
   type ConversationThread,
   type MarketplaceOrder,
   type OrderMilestone,
+  type OrderStatus,
   type ServiceItem,
   type SharePayload,
   type TierKey,
@@ -93,18 +98,34 @@ function resolveDbPath(): string | null {
     return globalForDb.__briefReadyDbPathV3;
   }
 
-  const dataDir =
-    process.env.BRIEFREADY_DATA_DIR?.trim() ||
-    path.join(os.tmpdir(), "briefready-data");
-  const candidate = path.join(dataDir, "db-v3.json");
-  try {
-    fs.mkdirSync(path.dirname(candidate), { recursive: true });
-    fs.accessSync(path.dirname(candidate), fs.constants.W_OK);
-    globalForDb.__briefReadyDbPathV3 = candidate;
-    return candidate;
-  } catch {
-    return null;
+  const candidates: string[] = [];
+  if (process.env.BRIEFREADY_DATA_DIR?.trim()) {
+    candidates.push(path.join(process.env.BRIEFREADY_DATA_DIR.trim(), "db-v3.json"));
   }
+  if (!process.env.VERCEL) {
+    try {
+      const home = os.homedir();
+      if (home && home !== "/") {
+        candidates.push(path.join(home, ".briefready-data", "db-v3.json"));
+      }
+    } catch {
+      // ignore homedir lookup errors
+    }
+  }
+  candidates.push(path.join(os.tmpdir(), "briefready-data", "db-v3.json"));
+
+  for (const candidate of candidates) {
+    try {
+      const dir = path.dirname(candidate);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.accessSync(dir, fs.constants.W_OK);
+      globalForDb.__briefReadyDbPathV3 = candidate;
+      return candidate;
+    } catch {
+      // Try next writable directory (e.g. /tmp on read-only serverless FS)
+    }
+  }
+  return null;
 }
 
 function readDb(): DatabaseState {
@@ -133,9 +154,10 @@ function readDb(): DatabaseState {
             revision: typeof parsed.revision === "number" ? parsed.revision : 1,
             users: Array.isArray(parsed.users) ? parsed.users : [],
             briefs: parsed.briefs,
-            services: Array.isArray(parsed.services)
-              ? parsed.services
-              : SEED_SERVICES,
+            services:
+              Array.isArray(parsed.services) && parsed.services.length > 0
+                ? parsed.services
+                : SEED_SERVICES,
             orders: Array.isArray(parsed.orders) ? parsed.orders : [],
             threads: Array.isArray(parsed.threads) ? parsed.threads : [],
             shares:
@@ -217,7 +239,7 @@ export function dbRegisterUser(input: {
   password: string;
   role: UserRole;
 }):
-  | { ok: true; session: UserSession }
+  | { ok: true; session: UserSession; userRecord: ServerUserRecord }
   | { ok: false; status: number; error: string } {
   const db = readDb();
   const email = input.email.trim().toLowerCase();
@@ -243,6 +265,7 @@ export function dbRegisterUser(input: {
 
   return {
     ok: true,
+    userRecord: record,
     session: {
       id: record.id,
       email: record.email,
@@ -254,18 +277,61 @@ export function dbRegisterUser(input: {
   };
 }
 
+export function dbRestoreUserFromCertificate(
+  cert: AccountCertificatePayload
+): ServerUserRecord {
+  const db = readDb();
+  const email = cert.email.trim().toLowerCase();
+  const existing = db.users.find((u) => u.email === email || u.id === cert.id);
+  if (existing) return existing;
+
+  const record: ServerUserRecord = {
+    id: cert.id,
+    email,
+    name: cert.name,
+    role: cert.role,
+    salt: cert.salt,
+    passwordHash: cert.passwordHash,
+    createdAt: cert.createdAt,
+  };
+  db.users.push(record);
+  writeDb(db);
+  return record;
+}
+
 export function dbAuthenticateUser(
   emailInput: string,
   password: string
-): { ok: true; session: UserSession } | { ok: false; error: string } {
+):
+  | { ok: true; session: UserSession; userRecord: ServerUserRecord }
+  | {
+      ok: false;
+      code: "USER_NOT_FOUND" | "WRONG_PASSWORD";
+      status: number;
+      error: string;
+    } {
   const db = readDb();
   const email = emailInput.trim().toLowerCase();
   const found = db.users.find((u) => u.email === email);
-  if (!found || !verifyPasswordServer(password, found.salt, found.passwordHash)) {
-    return { ok: false, error: "Incorrect email or password." };
+  if (!found) {
+    return {
+      ok: false,
+      code: "USER_NOT_FOUND",
+      status: 404,
+      error: "No account found for this email. Create an account to get started.",
+    };
+  }
+  if (!verifyPasswordServer(password, found.salt, found.passwordHash)) {
+    return {
+      ok: false,
+      code: "WRONG_PASSWORD",
+      status: 401,
+      error: "Incorrect password. Check caps lock and try again.",
+    };
   }
   return {
     ok: true,
+    userRecord: found,
     session: {
       id: found.id,
       email: found.email,
@@ -333,6 +399,166 @@ export function canUserAccessOrder(
 ): boolean {
   if (order.isDemo) return false;
   return order.giverId === user.id || order.doerId === user.id;
+}
+
+const ORDER_STATUS_RANK: Record<OrderStatus, number> = {
+  draft: 0,
+  proposed: 1,
+  active: 2,
+  review: 3,
+  completed: 4,
+};
+
+function isUserOrderParticipant(
+  order: MarketplaceOrder,
+  user: UserSession
+): boolean {
+  return !order.isDemo && (order.giverId === user.id || order.doerId === user.id);
+}
+
+function isUserThreadParticipant(
+  thread: ConversationThread,
+  user: UserSession
+): boolean {
+  if (thread.isDemo) return false;
+  return Boolean(
+    thread.participantIds?.includes(user.id) ||
+      thread.giverId === user.id ||
+      thread.doerId === user.id
+  );
+}
+
+function mergeThreadRecord(
+  target: ConversationThread,
+  incoming: ConversationThread
+): boolean {
+  let changed = false;
+
+  const existingIds = new Set(target.messages.map((m) => m.id));
+  const msgById = new Map(target.messages.map((m) => [m.id, m]));
+  for (const incMsg of incoming.messages) {
+    if (!existingIds.has(incMsg.id)) {
+      target.messages.push(incMsg);
+      existingIds.add(incMsg.id);
+      msgById.set(incMsg.id, incMsg);
+      changed = true;
+    } else if (incMsg.offer) {
+      const cur = msgById.get(incMsg.id);
+      if (
+        cur?.offer &&
+        (incMsg.offer.status === "accepted" || incMsg.offer.status === "declined") &&
+        cur.offer.status !== incMsg.offer.status
+      ) {
+        cur.offer = { ...cur.offer, ...incMsg.offer };
+        changed = true;
+      }
+    }
+  }
+
+  const nextParticipants = Array.from(
+    new Set([...(target.participantIds ?? []), ...(incoming.participantIds ?? [])])
+  );
+  if (nextParticipants.length !== (target.participantIds?.length ?? 0)) {
+    target.participantIds = nextParticipants;
+    changed = true;
+  }
+
+  if (!target.orderId && incoming.orderId) {
+    target.orderId = incoming.orderId;
+    changed = true;
+  }
+  if (!target.briefId && incoming.briefId) {
+    target.briefId = incoming.briefId;
+    changed = true;
+  }
+  if (!target.serviceId && incoming.serviceId) {
+    target.serviceId = incoming.serviceId;
+    changed = true;
+  }
+  if (!target.giverId && incoming.giverId) {
+    target.giverId = incoming.giverId;
+    changed = true;
+  }
+  if (!target.doerId && incoming.doerId) {
+    target.doerId = incoming.doerId;
+    changed = true;
+  }
+  if (changed && incoming.preview) {
+    target.preview = incoming.preview;
+    target.lastTimestamp = incoming.lastTimestamp || target.lastTimestamp;
+  }
+
+  return changed;
+}
+
+function restoreOrderSnapshotIfMissing(
+  db: DatabaseState,
+  orderId: string,
+  orderSnapshot: MarketplaceOrder | undefined,
+  briefSnapshot: Brief | undefined,
+  user: UserSession
+): MarketplaceOrder | undefined {
+  const existing = db.orders.find((o) => o.id === orderId);
+  if (existing) return existing;
+  if (
+    !orderSnapshot ||
+    orderSnapshot.id !== orderId ||
+    !isUserOrderParticipant(orderSnapshot, user)
+  ) {
+    return undefined;
+  }
+  if (
+    briefSnapshot &&
+    canUserViewBrief(briefSnapshot, user) &&
+    !db.briefs.some((b) => b.id === briefSnapshot.id)
+  ) {
+    db.briefs.unshift({ ...briefSnapshot, isDemo: false });
+  }
+  const restored: MarketplaceOrder = { ...orderSnapshot, isDemo: false };
+  db.orders.unshift(restored);
+  return restored;
+}
+
+function restoreThreadSnapshotIfMissing(
+  db: DatabaseState,
+  threadId: string,
+  snapshot: ConversationThread | undefined,
+  user: UserSession
+): { thread: ConversationThread | undefined; mutated: boolean } {
+  const existing = db.threads.find((t) => t.id === threadId);
+  if (!existing) {
+    if (
+      !snapshot ||
+      snapshot.id !== threadId ||
+      !isUserThreadParticipant(snapshot, user)
+    ) {
+      return { thread: undefined, mutated: false };
+    }
+    const restored: ConversationThread = {
+      ...snapshot,
+      isDemo: false,
+      participantIds: Array.from(
+        new Set(
+          [
+            ...(snapshot.participantIds ?? []),
+            snapshot.giverId,
+            snapshot.doerId,
+          ].filter((x): x is string => Boolean(x))
+        )
+      ),
+    };
+    db.threads.unshift(restored);
+    return { thread: restored, mutated: true };
+  }
+  if (
+    snapshot &&
+    snapshot.id === threadId &&
+    canUserAccessThread(existing, user)
+  ) {
+    const mutated = mergeThreadRecord(existing, snapshot);
+    return { thread: existing, mutated };
+  }
+  return { thread: existing, mutated: false };
 }
 
 function sanitizeBriefForViewer(
@@ -1042,6 +1268,8 @@ export function dbUpdateOrderForUser(
     title?: string;
     briefGoals?: string;
     deliveryAttachments?: ChatAttachment[];
+    orderSnapshot?: MarketplaceOrder;
+    briefSnapshot?: Brief;
   },
   user: UserSession
 ):
@@ -1053,7 +1281,13 @@ export function dbUpdateOrderForUser(
     }
   | { ok: false; status: number; error: string } {
   const db = readDb();
-  const order = db.orders.find((o) => o.id === id);
+  const order = restoreOrderSnapshotIfMissing(
+    db,
+    id,
+    patch.orderSnapshot,
+    patch.briefSnapshot,
+    user
+  );
   if (!order) {
     return { ok: false, status: 404, error: "Order not found." };
   }
@@ -1403,11 +1637,17 @@ export function dbAppendMessageForUser(
     linkedBrief?: ChatLinkedBrief;
     delivery?: ChatDeliveryCard;
     questionsCard?: ChatQuestionsCard;
+    fullThreadSnapshot?: ConversationThread;
   },
   user: UserSession
 ): { ok: true; thread: ConversationThread } | { ok: false; status: number; error: string } {
   const db = readDb();
-  const thread = db.threads.find((t) => t.id === threadId);
+  const { thread, mutated } = restoreThreadSnapshotIfMissing(
+    db,
+    threadId,
+    input.fullThreadSnapshot,
+    user
+  );
   if (!thread) {
     return { ok: false, status: 404, error: "Thread not found." };
   }
@@ -1419,6 +1659,7 @@ export function dbAppendMessageForUser(
     input.clientMessageId &&
     thread.messages.some((m) => m.id === input.clientMessageId)
   ) {
+    if (mutated) writeDb(db);
     return { ok: true, thread };
   }
 
@@ -1559,11 +1800,29 @@ export function dbMarkThreadReadForUser(
   return thread;
 }
 
+export function dbEnsureThreadSnapshotForUser(
+  threadId: string,
+  snapshot: ConversationThread | undefined,
+  user: UserSession
+): ConversationThread | null {
+  const db = readDb();
+  const { thread, mutated } = restoreThreadSnapshotIfMissing(
+    db,
+    threadId,
+    snapshot,
+    user
+  );
+  if (!thread || !canUserAccessThread(thread, user)) return null;
+  if (mutated) writeDb(db);
+  return thread;
+}
+
 export function dbRespondToOfferForUser(
   threadId: string,
   messageId: string,
   action: "accept" | "decline",
-  user: UserSession
+  user: UserSession,
+  fullThreadSnapshot?: ConversationThread
 ):
   | {
       ok: true;
@@ -1573,7 +1832,12 @@ export function dbRespondToOfferForUser(
     }
   | { ok: false; status: number; error: string } {
   const db = readDb();
-  const thread = db.threads.find((t) => t.id === threadId);
+  const { thread } = restoreThreadSnapshotIfMissing(
+    db,
+    threadId,
+    fullThreadSnapshot,
+    user
+  );
   if (!thread) {
     return { ok: false, status: 404, error: "Thread not found." };
   }
@@ -1746,6 +2010,100 @@ export function dbResetUserData(user: UserSession): {
     threads: dbListThreadsForUser(user),
     rev: db.revision,
   };
+}
+
+export function dbHydrateFromClientForUser(
+  input: {
+    briefs?: Brief[];
+    orders?: MarketplaceOrder[];
+    threads?: ConversationThread[];
+  },
+  user: UserSession
+) {
+  const db = readDb();
+  let changed = false;
+
+  if (Array.isArray(input.briefs)) {
+    for (const incoming of input.briefs) {
+      if (incoming.isDemo) continue;
+      const isParticipant =
+        incoming.ownerId === user.id ||
+        incoming.giverId === user.id ||
+        incoming.assignedDoerId === user.id;
+      if (!isParticipant) continue;
+
+      const idx = db.briefs.findIndex((b) => b.id === incoming.id);
+      if (idx < 0) {
+        db.briefs.unshift({ ...incoming, isDemo: false });
+        changed = true;
+      } else {
+        const existing = db.briefs[idx];
+        if (
+          canUserEditBrief(existing, user) &&
+          (incoming.updatedAt || "") > (existing.updatedAt || "")
+        ) {
+          db.briefs[idx] = { ...existing, ...incoming, isDemo: false };
+          changed = true;
+        }
+      }
+    }
+  }
+
+  if (Array.isArray(input.orders)) {
+    for (const incoming of input.orders) {
+      if (!isUserOrderParticipant(incoming, user)) continue;
+      const idx = db.orders.findIndex((o) => o.id === incoming.id);
+      if (idx < 0) {
+        db.orders.unshift({ ...incoming, isDemo: false });
+        changed = true;
+      } else {
+        const existing = db.orders[idx];
+        const incomingRank = ORDER_STATUS_RANK[incoming.status] ?? 0;
+        const existingRank = ORDER_STATUS_RANK[existing.status] ?? 0;
+        const incomingDeliveries = incoming.deliveries?.length ?? 0;
+        const existingDeliveries = existing.deliveries?.length ?? 0;
+        if (
+          incomingRank > existingRank ||
+          incomingDeliveries > existingDeliveries
+        ) {
+          db.orders[idx] = { ...existing, ...incoming, isDemo: false };
+          changed = true;
+        }
+      }
+    }
+  }
+
+  if (Array.isArray(input.threads)) {
+    for (const incoming of input.threads) {
+      if (!isUserThreadParticipant(incoming, user)) continue;
+      const existing = db.threads.find((t) => t.id === incoming.id);
+      if (!existing) {
+        db.threads.unshift({
+          ...incoming,
+          isDemo: false,
+          participantIds: Array.from(
+            new Set(
+              [
+                ...(incoming.participantIds ?? []),
+                incoming.giverId,
+                incoming.doerId,
+              ].filter((x): x is string => Boolean(x))
+            )
+          ),
+        });
+        changed = true;
+      } else if (canUserAccessThread(existing, user)) {
+        if (mergeThreadRecord(existing, incoming)) {
+          changed = true;
+        }
+      }
+    }
+  }
+
+  if (changed) {
+    writeDb(db);
+  }
+  return dbGetSyncPayloadForUser(user, -1);
 }
 
 export function dbGetSyncPayloadForUser(user: UserSession, clientRev: number) {

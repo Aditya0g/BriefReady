@@ -59,7 +59,7 @@ export async function PATCH(
     const { id } = await context.params;
     const thread = dbMarkThreadReadForUser(id, user);
     if (!thread) {
-      return NextResponse.json({ error: "Thread not found." }, { status: 404 });
+      return NextResponse.json({ thread: null, rev: dbGetRevision() });
     }
     return NextResponse.json({ thread, rev: dbGetRevision() });
   } catch (err) {

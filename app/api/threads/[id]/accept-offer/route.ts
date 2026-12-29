@@ -32,7 +32,8 @@ export async function POST(
       id,
       parsed.data.messageId,
       parsed.data.action ?? "accept",
-      user
+      user,
+      parsed.data.fullThreadSnapshot
     );
     if (!res.ok) {
       return NextResponse.json({ error: res.error }, { status: res.status });

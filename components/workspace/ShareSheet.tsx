@@ -94,7 +94,14 @@ export function ShareSheet({
         if (serverRes.status === "fulfilled") {
           const origin =
             typeof window !== "undefined" ? window.location.origin : "";
-          setShortUrl(`${origin}${serverRes.value.shortUrl}`);
+          let hybridUrl = `${origin}${serverRes.value.shortUrl}`;
+          if (hashRes.status === "fulfilled" && !hashRes.value.tooLarge) {
+            const hashIdx = hashRes.value.url.indexOf("#");
+            if (hashIdx >= 0) {
+              hybridUrl = `${hybridUrl}${hashRes.value.url.slice(hashIdx)}`;
+            }
+          }
+          setShortUrl(hybridUrl);
           setMode("short");
         } else {
           setMode("hash");
@@ -212,7 +219,7 @@ export function ShareSheet({
               <Link2 className="w-3.5 h-3.5 shrink-0 text-[var(--accent)]" aria-hidden="true" />
               <span>
                 {mode === "short"
-                  ? "Stored on local BriefReady server."
+                  ? "Cross-device link with serverless fallback."
                   : "Encoded in #data= hash. API keys excluded."}
               </span>
             </div>

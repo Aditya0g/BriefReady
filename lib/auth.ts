@@ -1,56 +1,32 @@
 import crypto from "node:crypto";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import type { NextRequest, NextResponse } from "next/server";
-import type { UserSession } from "./types";
+import type { UserRole, UserSession } from "./types";
 
 export const SESSION_COOKIE_NAME = "briefready_token";
 const TOKEN_PREFIX = "br_tok";
-const MAX_AGE_SECONDS = 60 * 60 * 24 * 30; // 30 days
+const CERT_PREFIX = "br_cert";
+const MAX_AGE_SECONDS = 60 * 60 * 24 * 90; // 90 days
 
-const globalForAuth = globalThis as unknown as {
-  __briefReadyAuthSecret?: string;
-};
-
-function getDataDir(): string {
-  return (
-    process.env.BRIEFREADY_DATA_DIR?.trim() ||
-    path.join(os.tmpdir(), "briefready-data")
-  );
+export interface AccountCertificatePayload {
+  id: string;
+  email: string;
+  name: string;
+  role: UserRole;
+  salt: string;
+  passwordHash: string;
+  createdAt: string;
 }
 
+/**
+ * Deterministic 256-bit HMAC signing key derived from BRIEFREADY_AUTH_SECRET
+ * (or a stable built-in secret for zero-config deployments) so tokens signed on
+ * one serverless instance / restart always verify on every other instance.
+ */
 function getAuthSecret(): string {
-  const envSecret = process.env.BRIEFREADY_AUTH_SECRET?.trim();
-  if (envSecret) return envSecret;
-
-  if (globalForAuth.__briefReadyAuthSecret) {
-    return globalForAuth.__briefReadyAuthSecret;
-  }
-
-  const secretPath = path.join(getDataDir(), "auth.secret");
-  try {
-    if (fs.existsSync(/*turbopackIgnore: true*/ secretPath)) {
-      const existing = fs.readFileSync(/*turbopackIgnore: true*/ secretPath, "utf-8").trim();
-      if (existing.length >= 32) {
-        globalForAuth.__briefReadyAuthSecret = existing;
-        return existing;
-      }
-    }
-    fs.mkdirSync(path.dirname(secretPath), { recursive: true });
-    const generated = crypto.randomBytes(32).toString("hex");
-    fs.writeFileSync(secretPath, generated, { mode: 0o600 });
-    globalForAuth.__briefReadyAuthSecret = generated;
-    return generated;
-  } catch {
-    // Deterministic in-process fallback when filesystem is completely read-only
-    const fallback = crypto
-      .createHash("sha256")
-      .update(`briefready-dev-secret:${os.hostname()}`)
-      .digest("hex");
-    globalForAuth.__briefReadyAuthSecret = fallback;
-    return fallback;
-  }
+  const raw =
+    process.env.BRIEFREADY_AUTH_SECRET?.trim() ||
+    "briefready-universal-hmac-signing-key-v3-stable";
+  return crypto.createHash("sha256").update(raw).digest("hex");
 }
 
 function toBase64Url(input: Buffer | string): string {
@@ -72,6 +48,13 @@ function hmacSign(payloadB64: string): string {
   return toBase64Url(
     crypto.createHmac("sha256", getAuthSecret()).update(payloadB64).digest()
   );
+}
+
+function timingSafeMatch(a: string, b: string): boolean {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
 }
 
 export function hashPasswordServer(
@@ -121,11 +104,7 @@ export function verifySessionToken(token: string | null | undefined): UserSessio
   if (!payloadB64 || !sig) return null;
 
   try {
-    const expectedSig = hmacSign(payloadB64);
-    const sigBuf = Buffer.from(sig);
-    const expBuf = Buffer.from(expectedSig);
-    if (sigBuf.length !== expBuf.length) return null;
-    if (!crypto.timingSafeEqual(sigBuf, expBuf)) return null;
+    if (!timingSafeMatch(sig, hmacSign(payloadB64))) return null;
 
     const raw = JSON.parse(fromBase64Url(payloadB64).toString("utf-8")) as {
       id?: string;
@@ -151,6 +130,66 @@ export function verifySessionToken(token: string | null | undefined): UserSessio
         typeof raw.signedInAt === "string"
           ? raw.signedInAt
           : new Date().toISOString(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Tamper-proof signed backup of a registered user's hashed record (salt + scrypt
+ * passwordHash, never plaintext password) so signing back in succeeds even after
+ * a cold serverless instance or cleared /tmp database.
+ */
+export function signAccountCertificate(record: AccountCertificatePayload): string {
+  const payloadB64 = toBase64Url(
+    JSON.stringify({
+      id: record.id,
+      email: record.email.trim().toLowerCase(),
+      name: record.name,
+      role: record.role,
+      salt: record.salt,
+      passwordHash: record.passwordHash,
+      createdAt: record.createdAt,
+    })
+  );
+  return `${CERT_PREFIX}.${payloadB64}.${hmacSign(payloadB64)}`;
+}
+
+export function verifyAccountCertificate(
+  cert: string | null | undefined
+): AccountCertificatePayload | null {
+  if (!cert) return null;
+  const parts = cert.trim().split(".");
+  if (parts.length !== 3 || parts[0] !== CERT_PREFIX) return null;
+  const [, payloadB64, sig] = parts;
+  if (!payloadB64 || !sig) return null;
+
+  try {
+    if (!timingSafeMatch(sig, hmacSign(payloadB64))) return null;
+    const raw = JSON.parse(
+      fromBase64Url(payloadB64).toString("utf-8")
+    ) as Partial<AccountCertificatePayload>;
+    if (
+      !raw ||
+      typeof raw.id !== "string" ||
+      typeof raw.email !== "string" ||
+      typeof raw.name !== "string" ||
+      (raw.role !== "giver" && raw.role !== "doer") ||
+      typeof raw.salt !== "string" ||
+      typeof raw.passwordHash !== "string" ||
+      typeof raw.createdAt !== "string"
+    ) {
+      return null;
+    }
+    return {
+      id: raw.id,
+      email: raw.email.trim().toLowerCase(),
+      name: raw.name,
+      role: raw.role,
+      salt: raw.salt,
+      passwordHash: raw.passwordHash,
+      createdAt: raw.createdAt,
     };
   } catch {
     return null;
