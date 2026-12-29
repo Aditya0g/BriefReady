@@ -18,6 +18,7 @@ interface PreviewEntry {
   suggestions?: string[];
 }
 
+// Matches CORE_DIMENSIONS.Website (11 blocking questions open: 2 Unclear + 9 Missing)
 const PREVIEW_ITEMS: PreviewEntry[] = [
   {
     id: "p-goal",
@@ -35,51 +36,22 @@ const PREVIEW_ITEMS: PreviewEntry[] = [
     status: "unclear",
     suggestions: ["1 week", "2–3 weeks", "A fixed calendar date"],
   },
-  {
-    id: "p-budget",
-    dimension: "Budget",
-    value: "To be confirmed",
-    quote: null,
-    status: "missing",
-  },
-  {
-    id: "p-audience",
-    dimension: "Audience",
-    value: "To be confirmed",
-    quote: null,
-    status: "missing",
-  },
-  {
-    id: "p-pages",
-    dimension: "Pages",
-    value: "To be confirmed",
-    quote: null,
-    status: "missing",
-  },
-  {
-    id: "p-content",
-    dimension: "Content Source",
-    value: "To be confirmed",
-    quote: null,
-    status: "missing",
-  },
-  {
-    id: "p-decision",
-    dimension: "Decision-maker",
-    value: "To be confirmed",
-    quote: null,
-    status: "missing",
-  },
+  { id: "p-audience", dimension: "Audience", value: "To be confirmed", quote: null, status: "missing" },
+  { id: "p-budget", dimension: "Budget", value: "To be confirmed", quote: null, status: "missing" },
+  { id: "p-deliverables", dimension: "Deliverables", value: "To be confirmed", quote: null, status: "missing" },
+  { id: "p-decision", dimension: "Decision-maker", value: "To be confirmed", quote: null, status: "missing" },
+  { id: "p-pages", dimension: "Pages", value: "To be confirmed", quote: null, status: "missing" },
+  { id: "p-content", dimension: "Content Source", value: "To be confirmed", quote: null, status: "missing" },
+  { id: "p-login", dimension: "Login/Accounts", value: "To be confirmed", quote: null, status: "missing" },
+  { id: "p-payments", dimension: "Payments", value: "To be confirmed", quote: null, status: "missing" },
+  { id: "p-hosting", dimension: "Hosting/Domain", value: "To be confirmed", quote: null, status: "missing" },
 ];
 
 function renderHighlighted(source: string, activeQuote: string | null, tab: PreviewTab) {
   if (!activeQuote) return source;
   const idx = source.indexOf(activeQuote);
   if (idx === -1) return source;
-  const bg =
-    tab === "confirmed"
-      ? "var(--mark-confirmed)"
-      : "var(--mark-unclear)";
+  const bg = tab === "confirmed" ? "var(--mark-confirmed)" : "var(--mark-unclear)";
   return (
     <>
       {source.slice(0, idx)}
@@ -109,12 +81,11 @@ export function HeroPreviewCard() {
         </div>
         <div className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[var(--status-unclear-fg)]">
           <AlertTriangle className="w-4 h-4" aria-hidden="true" />
-          <span>7 blocking questions open</span>
+          <span>11 blocking questions open</span>
         </div>
       </div>
 
       <div className="grid md:grid-cols-12">
-        {/* Raw client message */}
         <div className="md:col-span-5 p-6 border-b md:border-b-0 md:border-r border-[var(--separator)]">
           <p className="text-[12px] font-semibold uppercase tracking-[0.06em] text-[var(--label-3)] mb-3">
             Source Client Message
@@ -123,11 +94,10 @@ export function HeroPreviewCard() {
             “{renderHighlighted(SOURCE, hoveredQuote, tab)}”
           </p>
           <p className="mt-4 text-[13px] text-[var(--label-2)]">
-            Hover or focus any extracted item to highlight the exact client words it came from.
+            Hover or focus an item on the right to highlight the exact client words it came from.
           </p>
         </div>
 
-        {/* Grounded brief output */}
         <div className="md:col-span-7 p-6">
           <div className="mb-4">
             <SegmentedControl<PreviewTab>
@@ -142,7 +112,7 @@ export function HeroPreviewCard() {
               }}
               options={[
                 { value: "unclear", label: "Unclear", count: 2 },
-                { value: "missing", label: "Missing", count: 5 },
+                { value: "missing", label: "Missing", count: 9 },
                 { value: "confirmed", label: "Confirmed", count: 0 },
               ]}
             />
@@ -162,42 +132,38 @@ export function HeroPreviewCard() {
               </p>
             </div>
           ) : (
-            <ul className="space-y-3">
+            <ul className="space-y-2.5 max-h-[340px] overflow-y-auto pr-1">
               {filtered.map((item) => (
                 <li
                   key={item.id}
                   onMouseEnter={() => setHoveredQuote(item.quote)}
                   onFocus={() => setHoveredQuote(item.quote)}
-                  tabIndex={0}
-                  className="rounded-[14px] p-4 border border-[var(--separator)] bg-[var(--surface-2)] hover:border-[var(--accent)] transition-hig focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                  tabIndex={item.quote ? 0 : undefined}
+                  className={`rounded-[14px] p-3.5 border border-[var(--separator)] bg-[var(--surface-2)] transition-hig ${
+                    item.quote
+                      ? "hover:border-[var(--accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                      : ""
+                  }`}
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
                     <span className="text-[14px] font-semibold text-[var(--label)]">
                       {item.dimension}
                     </span>
                     <StatusBadge status={item.status} />
                   </div>
-                  <p className="text-[14px] text-[var(--label-2)]">{item.value}</p>
+                  <p className={`text-[14px] ${item.status === "missing" ? "text-[var(--label-3)] italic" : "text-[var(--label-2)]"}`}>
+                    {item.value}
+                  </p>
                   {item.quote && (
-                    <p className="mt-2 text-[12px] text-[var(--label-2)] font-mono">
+                    <p className="mt-1.5 text-[12px] text-[var(--label-2)] font-mono">
                       Quote: “{item.quote}”
                     </p>
                   )}
                   {item.suggestions && (
-                    <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                      <span className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--label-3)] inline-flex items-center gap-1 mr-1">
-                        <HelpCircle className="w-3 h-3" aria-hidden="true" />
-                        Suggestion:
-                      </span>
-                      {item.suggestions.map((s) => (
-                        <span
-                          key={s}
-                          className="text-[12px] px-2.5 py-0.5 rounded-full bg-[var(--surface)] border border-[var(--separator-strong)] text-[var(--label-2)]"
-                        >
-                          {s}
-                        </span>
-                      ))}
-                    </div>
+                    <p className="mt-2 text-[12px] text-[var(--label-3)] inline-flex items-center gap-1.5 flex-wrap">
+                      <HelpCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>Example options: {item.suggestions.join(" · ")}</span>
+                    </p>
                   )}
                 </li>
               ))}

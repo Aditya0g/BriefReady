@@ -34,7 +34,7 @@ export async function POST(request: NextRequest) {
     const result = updateReplyWithMock(brief, reply);
     return NextResponse.json({
       ...result,
-      fallbackReason: "No GEMINI_API_KEY configured — using offline Demo Analyzer.",
+      fallbackReason: "Using offline demo analyzer — add a Gemini key in Settings for live AI.",
     });
   }
 

@@ -9,9 +9,10 @@ import {
   type BriefItem,
   type Category,
   type Conflict,
+  type SupersededQuote,
 } from "./types";
 import { verifyQuotes } from "./quoteVerifier";
-import { runMeaningCheck } from "./meaningCheck";
+import { reconcileConflicts, runMeaningCheck } from "./meaningCheck";
 
 const MODEL_NAME = "gemini-2.5-flash";
 
@@ -22,11 +23,12 @@ CRITICAL RULES:
 1. NEVER guess, assume, invent, or infer missing deadlines, budgets, features, audiences, or deliverables.
 2. Every extracted item MUST include a "quote" copied CHARACTER-FOR-CHARACTER (exact verbatim substring) from the client's message.
 3. Preserve Hinglish, slang, typos, and mixed languages WORD-FOR-WORD exactly as typed in the quote. Do not translate or normalize quotes.
-4. If something is vague or ambiguous (e.g. "quickly", "modern", "soon", "jaldi"), set status to "unclear" and provide 3–4 short suggested options in "suggestions".
-5. If something contains negation ("don't", "no", "without", "nahi") or uncertainty ("maybe", "might", "shayad"), set status to "needs_review" and explain why in "reviewReason".
-6. Omit any core dimension that is not mentioned at all in the message (code will automatically mark omitted dimensions as "To be confirmed").
-7. Flag scope contradictions (e.g., "simple one-page site" + "login, blog, payments") in "conflicts" with exact verbatim quotes.
-8. Return valid JSON matching the schema only.`;
+4. For the "value" field, write a clean, concise normalized summary in English (e.g. "Before Diwali (exact date needed)") while keeping the verbatim Hinglish inside "quote".
+5. If something is vague or ambiguous (e.g. "quickly", "modern", "soon", "jaldi"), set status to "unclear" and provide 3–4 short suggested options in "suggestions".
+6. If something contains negation ("don't", "no", "without", "nahi") or uncertainty ("maybe", "might", "shayad"), set status to "needs_review" and explain why in "reviewReason".
+7. Omit any core dimension that is not mentioned at all in the message (code will automatically mark omitted dimensions as "To be confirmed").
+8. Flag scope contradictions (e.g., "simple one-page site" + "login, blog, payments") in "conflicts" with exact verbatim quotes.
+9. Return valid JSON matching the schema only.`;
 
 const AUDIT_SYSTEM_PROMPT = `You are BriefReady's second-pass skepticism auditor.
 Review the extracted brief items against the original client message.
@@ -160,6 +162,7 @@ export async function analyzeWithGemini(
       value: rawItem.value,
       quote: rawItem.quote,
       quoteSource: "original",
+      valueSource: "extracted",
       status: rawItem.status,
       suggestions: rawItem.suggestions,
       reviewReason: rawItem.reviewReason,
@@ -167,7 +170,6 @@ export async function analyzeWithGemini(
     })
   );
 
-  // Deduplicate by dimension (keep first)
   const seenDims = new Set<string>();
   const uniqueExtracted = extractedItems.filter((item) => {
     const key = item.dimension.toLowerCase();
@@ -176,7 +178,6 @@ export async function analyzeWithGemini(
     return true;
   });
 
-  // Fill omitted core dimensions as Missing -> "To be confirmed"
   const missingItems: BriefItem[] = CORE_DIMENSIONS[category]
     .filter((dim) => !seenDims.has(dim.toLowerCase()))
     .map((dim) =>
@@ -189,7 +190,6 @@ export async function analyzeWithGemini(
       })
     );
 
-  // Stage 1: Deterministic exact substring quote verification
   const stage1 = verifyQuotes([...uniqueExtracted, ...missingItems], message);
 
   const initialConflicts: Conflict[] = (parsed.data.conflicts ?? []).map((c) => ({
@@ -199,12 +199,10 @@ export async function analyzeWithGemini(
     severity: c.severity,
   }));
 
-  // Stage 2a: Deterministic negation/hedge/conflict check
   const checkedStage2 = runMeaningCheck(stage1, message, initialConflicts);
   let items = checkedStage2.items;
   const conflicts = checkedStage2.conflicts;
 
-  // Stage 2b: Optional lightweight AI skepticism audit (only downgrades or adds conflicts)
   try {
     const auditItems = items
       .filter((i) => i.status !== "missing")
@@ -295,7 +293,7 @@ export async function analyzeWithGemini(
       }
     }
   } catch {
-    // Stage 2a deterministic check already ran; silently continue if audit pass fails.
+    // Stage 2a deterministic check already ran
   }
 
   return {
@@ -315,6 +313,7 @@ export async function updateReplyWithGemini(
   updatedItems: BriefItem[];
   newlyConfirmedIds: string[];
   conflicts: Conflict[];
+  supersededQuotes: Record<string, SupersededQuote>;
   analyzedBy: "gemini";
 }> {
   const ai = new GoogleGenAI({ apiKey });
@@ -391,6 +390,7 @@ export async function updateReplyWithGemini(
       value: u.value,
       quote: u.quote,
       quoteSource: "reply",
+      valueSource: "reply",
       status: u.status,
       suggestions: u.suggestions,
       reviewReason: u.reviewReason,
@@ -398,7 +398,6 @@ export async function updateReplyWithGemini(
     })
   );
 
-  // Stage 1 verify quotes against the REPLY text
   const verified = verifyQuotes(candidateItems, replyText);
 
   const aiConflicts: Conflict[] = [
@@ -411,10 +410,12 @@ export async function updateReplyWithGemini(
     })),
   ];
 
-  // Stage 2 meaning check on reply
   const checked = runMeaningCheck(verified, replyText, aiConflicts);
   const byDim = new Map(checked.items.map((i) => [i.dimension.toLowerCase(), i]));
   const newlyConfirmedIds: string[] = [];
+  const supersededQuotes: Record<string, SupersededQuote> = {
+    ...(brief.supersededQuotes ?? {}),
+  };
 
   const updatedItems = brief.items.map((existing) => {
     const match = byDim.get(existing.dimension.toLowerCase());
@@ -435,12 +436,23 @@ export async function updateReplyWithGemini(
     if (existing.status === "confirmed") return existing;
 
     newlyConfirmedIds.push(existing.id);
+
+    if (existing.quote && existing.quoteSource !== "reply") {
+      supersededQuotes[existing.id] = {
+        oldValue: existing.value,
+        oldQuote: existing.quote,
+        replacedAt: new Date().toISOString(),
+      };
+    }
+
     const snapshot = {
       id: existing.id,
       dimension: existing.dimension,
       value: match.value,
       quote: match.quote,
       quoteSource: "reply" as const,
+      originalQuote: existing.quote ?? existing.originalQuote,
+      valueSource: "reply" as const,
       status: match.status,
       suggestions: match.suggestions,
       reviewReason: match.reviewReason,
@@ -453,10 +465,19 @@ export async function updateReplyWithGemini(
     };
   });
 
+  const allReplies = [...brief.replies.map((r) => r.text), replyText].join("\n");
+  const reconciled = reconcileConflicts(
+    updatedItems,
+    brief.sourceMessage,
+    allReplies,
+    checked.conflicts
+  );
+
   return {
     updatedItems,
     newlyConfirmedIds,
-    conflicts: checked.conflicts,
+    conflicts: reconciled,
+    supersededQuotes,
     analyzedBy: "gemini",
   };
 }

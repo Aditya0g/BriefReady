@@ -14,21 +14,32 @@ import {
   loadSettings,
   saveSession,
   saveSettings,
+  updateUserRole,
 } from "@/lib/storage";
-import type { AppSettings, ThemeMode, UserSession } from "@/lib/types";
-import { ToastContainer, type ToastMessage } from "@/components/ui/Toast";
+import type { AppSettings, ThemeMode, UserRole, UserSession } from "@/lib/types";
+import {
+  ToastContainer,
+  type ToastAction,
+  type ToastMessage,
+} from "@/components/ui/Toast";
 
 interface AppContextValue {
   session: UserSession | null;
+  role: UserRole;
   authReady: boolean;
   setSession: (session: UserSession | null) => void;
-  continueAsGuest: () => UserSession;
+  setRole: (role: UserRole) => void;
+  continueAsGuest: (role?: UserRole) => UserSession;
   signOut: () => void;
   settings: AppSettings;
   updateSettings: (patch: Partial<AppSettings>) => void;
   theme: ThemeMode;
   setTheme: (theme: ThemeMode) => void;
-  showToast: (message: string, tone?: "info" | "success" | "warning" | "error") => void;
+  showToast: (
+    message: string,
+    tone?: "info" | "success" | "warning" | "error",
+    action?: ToastAction
+  ) => void;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -66,8 +77,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setSessionState(next);
   }, []);
 
-  const continueAsGuest = useCallback(() => {
-    const guest = createGuestSession();
+  const setRole = useCallback((role: UserRole) => {
+    const updated = updateUserRole(role);
+    if (updated) {
+      setSessionState(updated);
+    }
+  }, []);
+
+  const continueAsGuest = useCallback((role: UserRole = "doer") => {
+    const guest = createGuestSession(role);
     setSessionState(guest);
     return guest;
   }, []);
@@ -100,12 +118,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const showToast = useCallback(
-    (message: string, tone: "info" | "success" | "warning" | "error" = "info") => {
+    (
+      message: string,
+      tone: "info" | "success" | "warning" | "error" = "info",
+      action?: ToastAction
+    ) => {
       const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      setToasts((prev) => [...prev.slice(-3), { id, message, tone }]);
+      setToasts((prev) => [...prev.slice(-2), { id, message, tone, action }]);
       window.setTimeout(() => {
         dismissToast(id);
-      }, 3200);
+      }, action ? 5200 : 3200);
     },
     [dismissToast]
   );
@@ -113,8 +135,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const value = useMemo<AppContextValue>(
     () => ({
       session,
+      role: session?.role ?? "doer",
       authReady,
       setSession,
+      setRole,
       continueAsGuest,
       signOut,
       settings,
@@ -127,6 +151,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       session,
       authReady,
       setSession,
+      setRole,
       continueAsGuest,
       signOut,
       settings,

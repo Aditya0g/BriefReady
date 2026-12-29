@@ -11,13 +11,11 @@ export function ReplyDrawer({
   onClose,
   submitting,
   onSubmit,
-  lastSummary,
 }: {
   open: boolean;
   onClose: () => void;
   submitting: boolean;
-  onSubmit: (replyText: string) => Promise<void>;
-  lastSummary: string | null;
+  onSubmit: (replyText: string) => Promise<boolean>;
 }) {
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -30,8 +28,11 @@ export function ReplyDrawer({
       return;
     }
     setError(null);
-    await onSubmit(cleaned);
-    setText("");
+    const ok = await onSubmit(cleaned);
+    if (ok) {
+      setText("");
+      onClose();
+    }
   };
 
   return (
@@ -66,14 +67,8 @@ export function ReplyDrawer({
         </div>
 
         <p className="text-[12px] text-[var(--label-2)] leading-relaxed">
-          Human-edited fields are never overwritten automatically — any conflicting reply text is added as a suggestion instead.
+          Manual edits are never overwritten automatically — conflicting reply text is added as a suggestion instead.
         </p>
-
-        {lastSummary && (
-          <div className="rounded-[12px] px-3.5 py-2.5 bg-[var(--status-confirmed-bg)] border border-[var(--status-confirmed-border)] text-[13px] font-medium text-[var(--status-confirmed-fg)]">
-            {lastSummary}
-          </div>
-        )}
 
         <div className="flex items-center justify-end gap-2 pt-2">
           <Button variant="secondary" onClick={onClose} disabled={submitting}>

@@ -1,10 +1,16 @@
 "use client";
 
 import React from "react";
-import { AlertTriangle, ShieldAlert } from "lucide-react";
+import { AlertTriangle, LocateFixed, ShieldAlert } from "lucide-react";
 import type { Conflict } from "@/lib/types";
 
-export function ConflictBanner({ conflicts }: { conflicts: Conflict[] }) {
+export function ConflictBanner({
+  conflicts,
+  onSelectQuote,
+}: {
+  conflicts: Conflict[];
+  onSelectQuote?: (quote: string) => void;
+}) {
   if (conflicts.length === 0) return null;
 
   return (
@@ -42,14 +48,27 @@ export function ConflictBanner({ conflicts }: { conflicts: Conflict[] }) {
               </p>
               {conflict.quotes.length > 0 && (
                 <div className="mt-2 flex flex-wrap gap-1.5">
-                  {conflict.quotes.map((q) => (
-                    <span
-                      key={q}
-                      className="text-[12px] font-mono px-2 py-0.5 rounded-[6px] bg-[var(--surface)] border border-[var(--separator)] text-[var(--label-2)]"
-                    >
-                      “{q}”
-                    </span>
-                  ))}
+                  {conflict.quotes.map((q) =>
+                    onSelectQuote ? (
+                      <button
+                        key={q}
+                        type="button"
+                        onClick={() => onSelectQuote(q)}
+                        title="Jump to this quote in the source message"
+                        className="inline-flex items-center gap-1 text-[12px] font-mono px-2.5 py-1 rounded-[8px] bg-[var(--surface)] border border-[var(--separator-strong)] text-[var(--label-2)] hover:text-[var(--accent)] hover:border-[var(--accent)] transition-hig cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                      >
+                        <LocateFixed className="w-3 h-3 shrink-0" aria-hidden="true" />
+                        “{q}”
+                      </button>
+                    ) : (
+                      <span
+                        key={q}
+                        className="text-[12px] font-mono px-2 py-0.5 rounded-[6px] bg-[var(--surface)] border border-[var(--separator)] text-[var(--label-2)]"
+                      >
+                        “{q}”
+                      </span>
+                    )
+                  )}
                 </div>
               )}
             </div>

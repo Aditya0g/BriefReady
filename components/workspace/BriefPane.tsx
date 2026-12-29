@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { Ban } from "lucide-react";
 import { STATUS_META } from "@/components/ui/StatusBadge";
 import { BriefItemRow } from "@/components/workspace/BriefItemRow";
 import type { BriefItem, ItemStatus } from "@/lib/types";
@@ -37,20 +38,26 @@ export function BriefPane({
   activeItemId,
   onFocusQuote,
   onSaveEdit,
-  onReject,
+  onApplySuggestion,
+  onMarkOutOfScope,
   onReset,
 }: {
   items: BriefItem[];
   activeItemId: string | null;
   onFocusQuote: (itemId: string) => void;
   onSaveEdit: (itemId: string, nextValue: string, nextStatus: ItemStatus) => void;
-  onReject: (itemId: string) => void;
+  onApplySuggestion: (itemId: string, suggestion: string) => void;
+  onMarkOutOfScope: (itemId: string) => void;
   onReset: (itemId: string) => void;
 }) {
+  const outOfScopeItems = items.filter((i) => i.outOfScope);
+
   return (
-    <div className="space-y-5 pb-28">
+    <div className="space-y-5 pb-32">
       {SECTION_ORDER.map(({ status, title, subtitle }) => {
-        const sectionItems = items.filter((i) => i.status === status);
+        const sectionItems = items.filter(
+          (i) => i.status === status && !i.outOfScope
+        );
         const { Icon, fg } = STATUS_META[status];
         return (
           <section
@@ -90,7 +97,8 @@ export function BriefPane({
                     highlighted={activeItemId === item.id}
                     onFocusQuote={onFocusQuote}
                     onSaveEdit={onSaveEdit}
-                    onReject={onReject}
+                    onApplySuggestion={onApplySuggestion}
+                    onMarkOutOfScope={onMarkOutOfScope}
                     onReset={onReset}
                   />
                 ))}
@@ -99,6 +107,40 @@ export function BriefPane({
           </section>
         );
       })}
+
+      {outOfScopeItems.length > 0 && (
+        <section
+          aria-label="Out of Scope"
+          className="surface-card rounded-[20px] p-5"
+        >
+          <div className="mb-3.5">
+            <h3 className="flex items-center gap-2 text-[16px] font-semibold text-[var(--label)]">
+              <Ban className="w-4 h-4 text-[var(--label-2)]" aria-hidden="true" />
+              <span>Out of Scope</span>
+              <span className="text-[13px] font-medium text-[var(--label-3)] tabular-nums">
+                ({outOfScopeItems.length})
+              </span>
+            </h3>
+            <p className="mt-0.5 text-[13px] text-[var(--label-2)]">
+              Explicitly excluded from this project. Use Reset to bring any item back.
+            </p>
+          </div>
+          <div className="space-y-2.5">
+            {outOfScopeItems.map((item) => (
+              <BriefItemRow
+                key={item.id}
+                item={item}
+                highlighted={activeItemId === item.id}
+                onFocusQuote={onFocusQuote}
+                onSaveEdit={onSaveEdit}
+                onApplySuggestion={onApplySuggestion}
+                onMarkOutOfScope={onMarkOutOfScope}
+                onReset={onReset}
+              />
+            ))}
+          </div>
+        </section>
+      )}
     </div>
   );
 }

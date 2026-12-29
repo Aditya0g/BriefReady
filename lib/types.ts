@@ -11,9 +11,19 @@ export const ITEM_STATUSES = [
 ] as const;
 export type ItemStatus = (typeof ITEM_STATUSES)[number];
 
+export type UserRole = "giver" | "doer";
+export type HandoffStage =
+  | "draft_request"
+  | "awaiting_questions"
+  | "questions_sent"
+  | "answers_sent"
+  | "aligned";
+
 export type QuoteSource = "original" | "reply";
+export type ValueSource = "extracted" | "reply" | "human_selected" | "human_edited";
 export type ThemeMode = "light" | "dark" | "system";
 export type AnalyzerSource = "gemini" | "demo";
+export type ShareKind = "request" | "questions" | "answers";
 
 export interface BriefItemSnapshot {
   id: string;
@@ -21,6 +31,9 @@ export interface BriefItemSnapshot {
   value: string;
   quote: string | null;
   quoteSource?: QuoteSource;
+  originalQuote?: string;
+  valueSource?: ValueSource;
+  outOfScope?: boolean;
   status: ItemStatus;
   suggestions?: string[];
   reviewReason?: string;
@@ -46,6 +59,18 @@ export interface ReplyEntry {
   updatedCount: number;
 }
 
+export interface SupersededQuote {
+  oldValue: string;
+  oldQuote: string;
+  replacedAt: string;
+}
+
+export interface ShareHistoryEntry {
+  id: string;
+  direction: ShareKind;
+  at: string;
+}
+
 export interface Brief {
   id: string;
   title: string;
@@ -55,14 +80,25 @@ export interface Brief {
   conflicts: Conflict[];
   replies: ReplyEntry[];
   analyzedBy: AnalyzerSource;
+  roleOrigin?: UserRole;
+  handoffStage?: HandoffStage;
+  supersededQuotes?: Record<string, SupersededQuote>;
+  shareHistory?: ShareHistoryEntry[];
   createdAt: string;
   updatedAt: string;
+}
+
+export interface SharePayload {
+  v: 1;
+  kind: ShareKind;
+  brief: Brief;
 }
 
 export interface UserSession {
   id: string;
   email: string;
   name: string;
+  role: UserRole;
   isGuest: boolean;
   signedInAt: string;
 }
@@ -71,6 +107,7 @@ export interface LocalAccount {
   id: string;
   email: string;
   name: string;
+  role: UserRole;
   passwordHash: string;
   createdAt: string;
 }
@@ -121,6 +158,17 @@ export const CORE_DIMENSIONS: Record<Category, string[]> = {
   General: [...SHARED_CORE_DIMENSIONS],
 };
 
+export const HANDOFF_STAGE_META: Record<
+  HandoffStage,
+  { label: string; tone: "neutral" | "pending" | "active" | "done" }
+> = {
+  draft_request: { label: "Draft Request", tone: "neutral" },
+  awaiting_questions: { label: "Sent to Doer", tone: "pending" },
+  questions_sent: { label: "Questions Waiting", tone: "pending" },
+  answers_sent: { label: "Answers Ready", tone: "active" },
+  aligned: { label: "Aligned", tone: "done" },
+};
+
 // --- Helper builders ---
 
 export function createBriefItem(
@@ -137,7 +185,10 @@ export function createBriefItem(
     dimension: snapshot.dimension,
     value: snapshot.status === "missing" ? "To be confirmed" : snapshot.value,
     quote: snapshot.status === "missing" ? null : snapshot.quote,
-    quoteSource: snapshot.quoteSource,
+    quoteSource: snapshot.status === "missing" ? undefined : snapshot.quoteSource,
+    originalQuote: snapshot.originalQuote,
+    valueSource: snapshot.valueSource,
+    outOfScope: snapshot.outOfScope,
     status: snapshot.status,
     suggestions: snapshot.suggestions?.length ? snapshot.suggestions : undefined,
     reviewReason: snapshot.reviewReason,
@@ -153,7 +204,7 @@ export function createBriefItem(
 
 export function countBlockingOpen(items: BriefItem[]): number {
   return items.filter(
-    (item) => item.blocking && item.status !== "confirmed"
+    (item) => item.blocking && item.status !== "confirmed" && !item.outOfScope
   ).length;
 }
 
@@ -167,6 +218,15 @@ export function formatBlockingLabel(count: number): string {
 
 export const CategorySchema = z.enum(CATEGORIES);
 export const ItemStatusSchema = z.enum(ITEM_STATUSES);
+export const UserRoleSchema = z.enum(["giver", "doer"]);
+export const HandoffStageSchema = z.enum([
+  "draft_request",
+  "awaiting_questions",
+  "questions_sent",
+  "answers_sent",
+  "aligned",
+]);
+export const ShareKindSchema = z.enum(["request", "questions", "answers"]);
 
 export const BriefItemSnapshotSchema = z.object({
   id: z.string(),
@@ -174,6 +234,11 @@ export const BriefItemSnapshotSchema = z.object({
   value: z.string(),
   quote: z.string().nullable(),
   quoteSource: z.enum(["original", "reply"]).optional(),
+  originalQuote: z.string().optional(),
+  valueSource: z
+    .enum(["extracted", "reply", "human_selected", "human_edited"])
+    .optional(),
+  outOfScope: z.boolean().optional(),
   status: ItemStatusSchema,
   suggestions: z.array(z.string()).optional(),
   reviewReason: z.string().optional(),
@@ -199,6 +264,18 @@ export const ReplyEntrySchema = z.object({
   updatedCount: z.number(),
 });
 
+export const SupersededQuoteSchema = z.object({
+  oldValue: z.string(),
+  oldQuote: z.string(),
+  replacedAt: z.string(),
+});
+
+export const ShareHistoryEntrySchema = z.object({
+  id: z.string(),
+  direction: ShareKindSchema,
+  at: z.string(),
+});
+
 export const BriefSchema = z.object({
   id: z.string(),
   title: z.string(),
@@ -208,8 +285,18 @@ export const BriefSchema = z.object({
   conflicts: z.array(ConflictSchema),
   replies: z.array(ReplyEntrySchema),
   analyzedBy: z.enum(["gemini", "demo"]),
+  roleOrigin: UserRoleSchema.optional(),
+  handoffStage: HandoffStageSchema.optional(),
+  supersededQuotes: z.record(z.string(), SupersededQuoteSchema).optional(),
+  shareHistory: z.array(ShareHistoryEntrySchema).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
+});
+
+export const SharePayloadSchema = z.object({
+  v: z.literal(1),
+  kind: ShareKindSchema,
+  brief: BriefSchema,
 });
 
 export const AnalyzeRequestSchema = z.object({

@@ -27,8 +27,8 @@ export function SegmentedControl<T extends string>({
     <div
       role="tablist"
       aria-label={ariaLabel}
-      className={`inline-flex items-center p-1 rounded-[12px] bg-[var(--surface-inset)] border border-[var(--separator)] gap-0.5 overflow-x-auto max-w-full ${
-        fullWidth ? "w-full" : ""
+      className={`inline-flex items-center p-1 rounded-[12px] bg-[var(--surface-inset)] border border-[var(--separator)] gap-0.5 max-w-full ${
+        fullWidth ? "w-full" : "flex-wrap sm:flex-nowrap"
       } ${className}`}
     >
       {options.map((opt) => {
@@ -40,7 +40,7 @@ export function SegmentedControl<T extends string>({
             role="tab"
             aria-selected={active}
             onClick={() => onChange(opt.value)}
-            className={`min-h-[34px] px-3 rounded-[9px] text-[13px] font-medium whitespace-nowrap transition-hig cursor-pointer inline-flex items-center justify-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
+            className={`min-h-[40px] sm:min-h-[34px] px-3 rounded-[9px] text-[13px] font-medium whitespace-nowrap transition-hig cursor-pointer inline-flex items-center justify-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
               fullWidth ? "flex-1" : ""
             } ${
               active

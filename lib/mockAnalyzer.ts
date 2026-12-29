@@ -5,14 +5,17 @@ import {
   type BriefItem,
   type Category,
   type Conflict,
+  type SupersededQuote,
 } from "./types";
 import { verifyQuotes } from "./quoteVerifier";
-import { runMeaningCheck } from "./meaningCheck";
+import { reconcileConflicts, runMeaningCheck } from "./meaningCheck";
 
 function detectCategory(message: string): Category {
-  // Strip negated phrases like "don't need a mobile app" before classifying
   const stripped = message
-    .replace(/\b(?:don't|do not|no|not|without)\s+(?:need\s+)?(?:a\s+)?(?:mobile\s+)?app\b/gi, "")
+    .replace(
+      /\b(?:don't|do not|no|not|without)\s+(?:need\s+)?(?:a\s+)?(?:mobile\s+)?app\b/gi,
+      ""
+    )
     .toLowerCase();
   if (
     /\b(website|web site|site|landing page|one[- ]?page|webpage|web page|portfolio|bakery)\b/.test(
@@ -28,10 +31,18 @@ function detectCategory(message: string): Category {
   ) {
     return "App";
   }
-  if (/\b(logo|brand|branding|figma|mockup|ui\/ux|poster|flyer|design)\b/.test(stripped)) {
+  if (
+    /\b(logo|brand|branding|figma|mockup|ui\/ux|poster|flyer|design)\b/.test(
+      stripped
+    )
+  ) {
     return "Design";
   }
-  if (/\b(blog post|copywriting|article|newsletter|video script|content|reels|caption)\b/.test(stripped)) {
+  if (
+    /\b(blog post|copywriting|article|newsletter|video script|content|reels|caption)\b/.test(
+      stripped
+    )
+  ) {
     return "Content";
   }
   return "General";
@@ -42,18 +53,27 @@ function matchVerbatim(source: string, pattern: RegExp): string | null {
   return match ? match[0] : null;
 }
 
+function truncateAtWordBoundary(text: string, maxLen = 52): string {
+  const cleaned = text.trim();
+  if (cleaned.length <= maxLen) return cleaned;
+  const sliced = cleaned.slice(0, maxLen);
+  const lastSpace = sliced.lastIndexOf(" ");
+  const cut = lastSpace >= 20 ? sliced.slice(0, lastSpace) : sliced;
+  return `${cut.replace(/[,;:\-–\s]+$/, "")}…`;
+}
+
 function deriveTitle(message: string, category: Category): string {
   const lower = message.toLowerCase();
   if (lower.includes("bakery")) return "Bakery Website & Online Ordering";
   if (lower.includes("food delivery")) return "Food Delivery App (Hinglish)";
   if (lower.includes("modern website quickly")) return "Modern Website Brief";
+  if (lower.includes("portfolio website") || lower.includes("portfolio site")) {
+    return "Portfolio Website Brief";
+  }
 
   const firstSentence = message.split(/[.!?\n]/)[0]?.trim() ?? "";
-  if (firstSentence.length >= 6 && firstSentence.length <= 54) {
-    return firstSentence;
-  }
-  if (firstSentence.length > 54) {
-    return `${firstSentence.slice(0, 51).trimEnd()}…`;
+  if (firstSentence.length >= 6) {
+    return truncateAtWordBoundary(firstSentence, 52);
   }
   return `${category} Project Brief`;
 }
@@ -82,6 +102,7 @@ function extractItemsFromText(
         value,
         quote,
         quoteSource,
+        valueSource: quoteSource === "reply" ? "reply" : "extracted",
         status,
         suggestions: opts?.suggestions,
         reviewReason: opts?.reviewReason,
@@ -97,7 +118,7 @@ function extractItemsFromText(
   );
   const concreteTimeline = matchVerbatim(
     text,
-    /\b(?:in\s+)?\d+\s*(?:day|days|week|weeks|month|months|din|hafte|mahine)\b|\bby\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*(?:\s+\d{1,2})?\b|\bby\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|end of (?:the )?(?:week|month|year))\b|\bbefore\s+(?:diwali|christmas|new year|launch|[A-Z][a-z]+)\b|\bnext\s+(?:week|month|monday|friday)\b/i
+    /\b(?:in\s+)?\d+\s*(?:day|days|week|weeks|month|months|din|hafte|mahine)(?:\s+mein)?\b|\bby\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*(?:\s+\d{1,2})?\b|\bby\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|end of (?:the )?(?:week|month|year))\b|\bbefore\s+(?:diwali|christmas|new year|launch|[A-Z][a-z]+)\b|\bnext\s+(?:week|month|monday|friday)\b/i
   );
   const vagueTimeline = matchVerbatim(
     text,
@@ -105,36 +126,47 @@ function extractItemsFromText(
   );
 
   if (diwaliTimeline) {
+    const festivalMatch = diwaliTimeline.match(
+      /(?:launch\s+)?([A-Za-z]+)\s+se\s+pehle/i
+    );
+    const milestone = festivalMatch?.[1] ?? "target milestone";
     push(
       "Timeline",
-      `Target: ${diwaliTimeline}`,
+      `Before ${milestone} (exact calendar date needed)`,
       diwaliTimeline,
       "unclear",
       {
         suggestions: [
-          "2 weeks before Diwali",
+          `2 weeks before ${milestone}`,
           "Exact calendar launch date",
           "Soft launch first, full launch later",
           "Something else",
         ],
-        reviewReason: "Festival/relative milestone needs an exact calendar deadline and handover buffer.",
+        reviewReason:
+          "Relative milestone needs an exact calendar deadline and handover buffer.",
         blocking: true,
       }
     );
   } else if (concreteTimeline) {
-    push("Timeline", concreteTimeline, concreteTimeline, "confirmed", {
+    push("Timeline", concreteTimeline.replace(/\s+mein$/i, ""), concreteTimeline, "confirmed", {
       blocking: false,
     });
   } else if (vagueTimeline) {
-    push("Timeline", `Requested "${vagueTimeline}" — exact date unclear`, vagueTimeline, "unclear", {
-      suggestions: [
-        "1 week",
-        "2–3 weeks",
-        "A fixed calendar date",
-        "Something else",
-      ],
-      blocking: true,
-    });
+    push(
+      "Timeline",
+      `Requested "${vagueTimeline}" — exact date unclear`,
+      vagueTimeline,
+      "unclear",
+      {
+        suggestions: [
+          "1 week",
+          "2–3 weeks",
+          "A fixed calendar date",
+          "Something else",
+        ],
+        blocking: true,
+      }
+    );
   }
 
   // --- Budget ---
@@ -156,39 +188,53 @@ function extractItemsFromText(
   );
 
   if (hinglishBudgetUnfixed) {
-    push(
-      "Budget",
-      "Budget not yet fixed",
-      hinglishBudgetUnfixed,
-      "needs_review",
-      {
-        reviewReason: `Negation detected ("nahi" / "not") — client explicitly stated budget is undecided.`,
-        suggestions: ["Under ₹25k / $500", "₹25k–₹75k / $500–$1,500", "₹75k+ / $1,500+", "Request quote range"],
-        blocking: true,
-      }
-    );
+    push("Budget", "Budget not yet fixed", hinglishBudgetUnfixed, "needs_review", {
+      reviewReason:
+        'Negation detected ("nahi" / "not") — client explicitly stated budget is undecided.',
+      suggestions: [
+        "Under ₹25k / $500",
+        "₹25k–₹75k / $500–$1,500",
+        "₹75k+ / $1,500+",
+        "Something else",
+      ],
+      blocking: true,
+    });
   } else if (hedgedBudget) {
-    push(
-      "Budget",
-      `Tentative budget: ${hedgedBudget}`,
-      hedgedBudget,
-      "needs_review",
-      {
-        reviewReason: "Uncertain / hedged budget figure — confirm firm budget cap.",
-        suggestions: ["Fixed cap at stated amount", "Flexible range (±20%)", "Phase scope to fit budget"],
-        blocking: true,
-      }
-    );
+    push("Budget", `Tentative budget: ${hedgedBudget}`, hedgedBudget, "needs_review", {
+      reviewReason: "Uncertain / hedged budget figure — confirm firm budget cap.",
+      suggestions: [
+        "Fixed cap at stated amount",
+        "Flexible range (±20%)",
+        "Phase scope to fit budget",
+        "Something else",
+      ],
+      blocking: true,
+    });
   } else if (exactBudget) {
     push("Budget", exactBudget, exactBudget, "confirmed", { blocking: false });
   } else if (tightBudgetOnly) {
-    push("Budget", `Budget described as "${tightBudgetOnly}"`, tightBudgetOnly, "unclear", {
-      suggestions: ["Under $1,000 / ₹25k", "$1,000–$3,000 / ₹25k–₹75k", "Fixed ceiling amount", "Something else"],
-      blocking: true,
-    });
+    push(
+      "Budget",
+      `Budget described as "${tightBudgetOnly}"`,
+      tightBudgetOnly,
+      "unclear",
+      {
+        suggestions: [
+          "Under $1,000 / ₹25k",
+          "$1,000–$3,000 / ₹25k–₹75k",
+          "Fixed ceiling amount",
+          "Something else",
+        ],
+        blocking: true,
+      }
+    );
   }
 
   // --- Goal / Project Subject ---
+  const portfolioWebsite = matchVerbatim(
+    text,
+    /portfolio\s+(?:website|site|webpage)/i
+  );
   const foodDelivery = matchVerbatim(
     text,
     /food\s+delivery\s+ke\s+liye|food\s+delivery(?:\s+app)?/i
@@ -199,7 +245,11 @@ function extractItemsFromText(
   );
   const modernStyle = matchVerbatim(text, /\bmodern\s+website\b|\bmodern\b/i);
 
-  if (foodDelivery) {
+  if (portfolioWebsite) {
+    push("Goal", "Build a portfolio website", portfolioWebsite, "confirmed", {
+      blocking: false,
+    });
+  } else if (foodDelivery) {
     push("Goal", "Build a food delivery application", foodDelivery, "confirmed", {
       blocking: false,
     });
@@ -227,37 +277,40 @@ function extractItemsFromText(
 
   // --- Platforms (App) ---
   const androidQuote = matchVerbatim(text, /Android\s+pe\s+chahiye|\bAndroid\b/i);
-  const iosLater = matchVerbatim(text, /iOS\s+shayad\s+baad\s+mein|iOS\s+maybe\s+later|maybe\s+iOS/i);
+  const iosLater = matchVerbatim(
+    text,
+    /iOS\s+shayad\s+baad\s+mein|iOS\s+maybe\s+later|maybe\s+iOS/i
+  );
 
   if (category === "App") {
-    if (androidQuote && iosLater) {
-      push(
-        "Platforms",
-        "Android now; iOS deferred (tentative)",
-        androidQuote,
-        "confirmed",
-        { blocking: false }
-      );
-      // Capture the iOS uncertainty as a separate Needs Review item so it is never lost
+    if (androidQuote) {
+      push("Platforms", "Android", androidQuote, "confirmed", {
+        blocking: false,
+      });
+    }
+    if (iosLater) {
       push(
         "iOS Platform",
-        "iOS possibly later — not confirmed in phase 1",
+        "Deferred / tentative for later phase",
         iosLater,
         "needs_review",
         {
-          reviewReason: `Hedging detected ("shayad" / "maybe") — confirm whether iOS is excluded from MVP.`,
-          suggestions: ["Android only for MVP", "Cross-platform (Flutter/React Native)", "Both Android & iOS at launch"],
+          reviewReason:
+            'Hedging detected ("shayad" / "maybe") — confirm whether iOS is excluded from MVP.',
+          suggestions: [
+            "Android only for MVP",
+            "Cross-platform (Flutter / React Native)",
+            "Both Android & iOS at launch",
+            "Something else",
+          ],
           blocking: true,
         }
       );
-    } else if (androidQuote) {
-      push("Platforms", "Android", androidQuote, "confirmed", { blocking: false });
-    } else if (iosLater) {
-      push("Platforms", "iOS (tentative)", iosLater, "needs_review", {
-        blocking: true,
-      });
-    } else {
-      const both = matchVerbatim(text, /\b(iOS\s+and\s+Android|Android\s+and\s+iOS|both\s+platforms|cross[- ]?platform|web\s+app)\b/i);
+    } else if (!androidQuote) {
+      const both = matchVerbatim(
+        text,
+        /\b(iOS\s+and\s+Android|Android\s+and\s+iOS|both\s+platforms|cross[- ]?platform|web\s+app)\b/i
+      );
       if (both) push("Platforms", both, both, "confirmed", { blocking: false });
     }
   }
@@ -294,29 +347,51 @@ function extractItemsFromText(
     });
   }
 
-  // --- Blog / Content Source ---
-  const blogQuote = matchVerbatim(
+  // --- Deliverables (contact form, gallery, blog, etc.) ---
+  const contactAndGallery = matchVerbatim(
     text,
-    /read\s+our\s+blog|\bblog\b|client\s+(?:will\s+)?provide\s+(?:all\s+)?content|we\s+(?:have|will\s+send)\s+copy/i
+    /contact\s+form\s+(?:and|aur)\s+gallery|gallery\s+(?:and|aur)\s+contact\s+form/i
   );
-  if (blogQuote && category === "Website") {
-    const isBlog = /blog/i.test(blogQuote);
+  const contactFormOnly = matchVerbatim(text, /\bcontact\s+form\b/i);
+  const galleryOnly = matchVerbatim(text, /\bgallery\b/i);
+  const blogQuote = matchVerbatim(text, /read\s+our\s+blog|\bblog\b/i);
+  const contentProvidedQuote = matchVerbatim(
+    text,
+    /client\s+(?:will\s+)?provide\s+(?:all\s+)?content|we\s+(?:have|will\s+send)\s+copy/i
+  );
+
+  if (contactAndGallery) {
     push(
-      isBlog ? "Deliverables" : "Content Source",
-      isBlog ? "Blog section included" : blogQuote,
-      blogQuote,
-      isBlog ? "unclear" : "confirmed",
-      isBlog
-        ? {
-            suggestions: [
-              "Static posts updated by developer",
-              "CMS (Sanity / WordPress / Notion)",
-              "Drop blog for v1",
-            ],
-            blocking: true,
-          }
-        : { blocking: false }
+      "Deliverables",
+      "Contact form and gallery section",
+      contactAndGallery,
+      "confirmed",
+      { blocking: false }
     );
+  } else if (contactFormOnly) {
+    push("Deliverables", "Contact form", contactFormOnly, "confirmed", {
+      blocking: false,
+    });
+  } else if (galleryOnly) {
+    push("Deliverables", "Image gallery", galleryOnly, "confirmed", {
+      blocking: false,
+    });
+  } else if (blogQuote && category === "Website") {
+    push("Deliverables", "Blog section included", blogQuote, "unclear", {
+      suggestions: [
+        "Static posts updated by developer",
+        "CMS (Sanity / WordPress / Notion)",
+        "Drop blog for v1",
+        "Something else",
+      ],
+      blocking: true,
+    });
+  }
+
+  if (contentProvidedQuote && category === "Website") {
+    push("Content Source", contentProvidedQuote, contentProvidedQuote, "confirmed", {
+      blocking: false,
+    });
   }
 
   // --- Audience ---
@@ -353,7 +428,8 @@ function extractItemsFromText(
       noMobileApp,
       "needs_review",
       {
-        reviewReason: `Negation detected ("don't") — verify exclusion with stakeholder before finalizing quote.`,
+        reviewReason:
+          'Negation detected ("don\'t") — verify exclusion with stakeholder before finalizing scope.',
         blocking: true,
       }
     );
@@ -372,20 +448,45 @@ function extractItemsFromText(
 
   // --- Design specific ---
   if (category === "Design") {
-    const formatQuote = matchVerbatim(text, /\b(figma|pdf|svg|png|logo|pitch deck|slides|brand kit)\b/i);
-    if (formatQuote) push("Format", formatQuote, formatQuote, "confirmed", { blocking: false });
-    const revQuote = matchVerbatim(text, /\b(\d+\s+revisions?|unlimited revisions)\b/i);
-    if (revQuote) push("Revisions", revQuote, revQuote, "confirmed", { blocking: false });
+    const formatQuote = matchVerbatim(
+      text,
+      /\b(figma|pdf|svg|png|logo|pitch deck|slides|brand kit)\b/i
+    );
+    if (formatQuote) {
+      push("Format", formatQuote, formatQuote, "confirmed", { blocking: false });
+    }
+    const revQuote = matchVerbatim(
+      text,
+      /\b(\d+\s+revisions?|unlimited revisions)\b/i
+    );
+    if (revQuote) {
+      push("Revisions", revQuote, revQuote, "confirmed", { blocking: false });
+    }
   }
 
   // --- Content specific ---
   if (category === "Content") {
-    const lenQuote = matchVerbatim(text, /\b(\d{3,5}\s+words?|\d+\s*(?:min|minute|sec|second)s?)\b/i);
-    if (lenQuote) push("Length", lenQuote, lenQuote, "confirmed", { blocking: false });
-    const toneQuote = matchVerbatim(text, /\b(professional|casual|friendly|playful|formal|authoritative)\s+tone\b/i);
-    if (toneQuote) push("Tone", toneQuote, toneQuote, "confirmed", { blocking: false });
-    const volQuote = matchVerbatim(text, /\b(\d+\s+(?:posts?|articles?|emails?|scripts?|reels?))\b/i);
-    if (volQuote) push("Volume", volQuote, volQuote, "confirmed", { blocking: false });
+    const lenQuote = matchVerbatim(
+      text,
+      /\b(\d{3,5}\s+words?|\d+\s*(?:min|minute|sec|second)s?)\b/i
+    );
+    if (lenQuote) {
+      push("Length", lenQuote, lenQuote, "confirmed", { blocking: false });
+    }
+    const toneQuote = matchVerbatim(
+      text,
+      /\b(professional|casual|friendly|playful|formal|authoritative)\s+tone\b/i
+    );
+    if (toneQuote) {
+      push("Tone", toneQuote, toneQuote, "confirmed", { blocking: false });
+    }
+    const volQuote = matchVerbatim(
+      text,
+      /\b(\d+\s+(?:posts?|articles?|emails?|scripts?|reels?))\b/i
+    );
+    if (volQuote) {
+      push("Volume", volQuote, volQuote, "confirmed", { blocking: false });
+    }
   }
 
   return items;
@@ -407,7 +508,6 @@ export function analyzeWithMock(
   const extracted = extractItemsFromText(message, category, "original");
   const existingDims = new Set(extracted.map((i) => i.dimension));
 
-  // Fill every remaining core dimension as Missing -> "To be confirmed"
   const missingItems: BriefItem[] = CORE_DIMENSIONS[category]
     .filter((dim) => !existingDims.has(dim))
     .map((dim) =>
@@ -420,10 +520,7 @@ export function analyzeWithMock(
       })
     );
 
-  // Stage 1: Deterministic verbatim quote verification
   const verified = verifyQuotes([...extracted, ...missingItems], message);
-
-  // Stage 2: Deterministic meaning check (negations, hedges, scope conflicts)
   const { items, conflicts } = runMeaningCheck(verified, message);
 
   return {
@@ -442,6 +539,7 @@ export function updateReplyWithMock(
   updatedItems: BriefItem[];
   newlyConfirmedIds: string[];
   conflicts: Conflict[];
+  supersededQuotes: Record<string, SupersededQuote>;
   analyzedBy: "demo";
 } {
   const extracted = extractItemsFromText(replyText, brief.category, "reply");
@@ -450,12 +548,14 @@ export function updateReplyWithMock(
 
   const byDim = new Map(checked.items.map((item) => [item.dimension, item]));
   const newlyConfirmedIds: string[] = [];
+  const supersededQuotes: Record<string, SupersededQuote> = {
+    ...(brief.supersededQuotes ?? {}),
+  };
 
   const updatedItems = brief.items.map((existing) => {
     const match = byDim.get(existing.dimension);
     if (!match) return existing;
 
-    // Never overwrite human-edited items; instead append suggestion only if value differs
     if (existing.edited) {
       return {
         ...existing,
@@ -468,16 +568,26 @@ export function updateReplyWithMock(
       };
     }
 
-    // Only fill open items (missing, unclear, needs_review)
     if (existing.status === "confirmed") return existing;
 
     newlyConfirmedIds.push(existing.id);
+
+    if (existing.quote && existing.quoteSource !== "reply") {
+      supersededQuotes[existing.id] = {
+        oldValue: existing.value,
+        oldQuote: existing.quote,
+        replacedAt: new Date().toISOString(),
+      };
+    }
+
     const updatedSnapshot = {
       id: existing.id,
       dimension: existing.dimension,
       value: match.value,
       quote: match.quote,
       quoteSource: "reply" as const,
+      originalQuote: existing.quote ?? existing.originalQuote,
+      valueSource: "reply" as const,
       status: match.status,
       suggestions: match.suggestions,
       reviewReason: match.reviewReason,
@@ -491,10 +601,19 @@ export function updateReplyWithMock(
     };
   });
 
+  const allReplies = [...brief.replies.map((r) => r.text), replyText].join("\n");
+  const reconciled = reconcileConflicts(
+    updatedItems,
+    brief.sourceMessage,
+    allReplies,
+    checked.conflicts
+  );
+
   return {
     updatedItems,
     newlyConfirmedIds,
-    conflicts: checked.conflicts,
+    conflicts: reconciled,
+    supersededQuotes,
     analyzedBy: "demo",
   };
 }

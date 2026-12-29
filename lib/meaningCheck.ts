@@ -25,7 +25,6 @@ function getWindow(source: string, quote: string, radius = 24): string {
   const index = source.indexOf(quote);
   if (index === -1) return quote;
 
-  // Stay within the same clause (do not bleed across sentence/comma boundaries)
   let start = index;
   const minStart = Math.max(0, index - radius);
   while (start > minStart && !/[.,;!\n]/.test(source[start - 1])) {
@@ -70,7 +69,6 @@ export function runMeaningCheck(
     }
 
     const windowText = getWindow(sourceText, item.quote);
-    // Prioritize checking inside the quote itself first, then its immediate window
     const negInQuote = item.quote.match(NEGATION_PATTERN);
     const negInWindow = windowText.match(NEGATION_PATTERN);
     const hedgeInQuote = item.quote.match(HEDGE_PATTERN);
@@ -99,7 +97,6 @@ export function runMeaningCheck(
       };
     }
 
-    // Even if already unclear, annotate negation/hedge if no reason exists
     if (!item.reviewReason && negationMatch) {
       return {
         ...item,
@@ -116,7 +113,6 @@ export function runMeaningCheck(
     return item;
   });
 
-  // Scope conflict detection
   const conflicts: Conflict[] = [...existingConflicts];
   const seenMessages = new Set(existingConflicts.map((c) => c.message.toLowerCase()));
 
@@ -168,7 +164,8 @@ export function runMeaningCheck(
 
   const tightBudgetMatch = findVerbatimSnippet(sourceText, TIGHT_BUDGET_PATTERN);
   const isLargeAppOrSite =
-    complexMatches.length >= 2 || /\b(food delivery|marketplace|saas|mobile app)\b/i.test(sourceText);
+    complexMatches.length >= 2 ||
+    /\b(food delivery|marketplace|saas|mobile app)\b/i.test(sourceText);
   if (tightBudgetMatch && isLargeAppOrSite) {
     const scopeProof = complexMatches.slice(0, 3);
     addConflict(
@@ -179,4 +176,45 @@ export function runMeaningCheck(
   }
 
   return { items: updatedItems, conflicts };
+}
+
+/**
+ * Re-evaluates conflicts after a client reply or manual edit so resolved
+ * warnings (e.g. urgency without a deadline after a concrete timeline is confirmed,
+ * or tight budget warning after a revised budget is confirmed) are cleared automatically.
+ */
+export function reconcileConflicts(
+  items: BriefItem[],
+  sourceText: string,
+  repliesText: string,
+  existingConflicts: Conflict[]
+): Conflict[] {
+  const timelineItem = items.find((i) => i.dimension.toLowerCase() === "timeline");
+  const budgetItem = items.find((i) => i.dimension.toLowerCase() === "budget");
+
+  const hasConfirmedTimeline = Boolean(
+    timelineItem &&
+      timelineItem.status === "confirmed" &&
+      (CONCRETE_TIMELINE_PATTERN.test(timelineItem.value) ||
+        timelineItem.edited ||
+        timelineItem.quoteSource === "reply")
+  );
+
+  const hasUpdatedBudget = Boolean(
+    budgetItem &&
+      budgetItem.status === "confirmed" &&
+      (budgetItem.quoteSource === "reply" || budgetItem.edited) &&
+      !TIGHT_BUDGET_PATTERN.test(budgetItem.value)
+  );
+
+  return existingConflicts.filter((conflict) => {
+    const lower = conflict.message.toLowerCase();
+    if (lower.includes("urgency without a deadline") && hasConfirmedTimeline) {
+      return false;
+    }
+    if (lower.includes("budget vs. scope risk") && hasUpdatedBudget) {
+      return false;
+    }
+    return true;
+  });
 }

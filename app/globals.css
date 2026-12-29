@@ -16,10 +16,13 @@
   --accent-hover: #0062c4;
   --accent-soft: rgba(0, 113, 227, 0.1);
 
-  /* Liquid Glass (EXCLUSIVELY for navbars, toolbars, sidebars, modal sheets) */
-  --glass: rgba(255, 255, 255, 0.76);
+  /* Liquid Glass — ONLY for navbars & floating toolbars */
+  --glass: rgba(255, 255, 255, 0.8);
   --glass-border: rgba(0, 0, 0, 0.08);
   --glass-shadow: 0 8px 32px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.04);
+
+  /* High-opacity frosted surface for modal sheets & drawers (WCAG legibility) */
+  --sheet-surface: rgba(255, 255, 255, 0.96);
 
   /* Semantic Status (WCAG AA+ contrast on solid surfaces) */
   --status-confirmed-fg: #1b6b2f;
@@ -39,9 +42,10 @@
   --status-review-border: #f5c2c9;
 
   /* Highlight marks inside verbatim source pane */
-  --mark-confirmed: rgba(27, 107, 47, 0.14);
-  --mark-unclear: rgba(178, 80, 0, 0.16);
-  --mark-review: rgba(215, 0, 21, 0.14);
+  --mark-confirmed: rgba(27, 107, 47, 0.15);
+  --mark-unclear: rgba(178, 80, 0, 0.18);
+  --mark-review: rgba(215, 0, 21, 0.15);
+  --mark-superseded: rgba(110, 110, 115, 0.14);
   --mark-active-ring: #0071e3;
 
   --card-shadow: 0 1px 3px rgba(0, 0, 0, 0.04), 0 1px 2px rgba(0, 0, 0, 0.03);
@@ -62,9 +66,11 @@
   --accent-hover: #47a6ff;
   --accent-soft: rgba(41, 151, 255, 0.18);
 
-  --glass: rgba(28, 28, 30, 0.78);
+  --glass: rgba(28, 28, 30, 0.82);
   --glass-border: rgba(255, 255, 255, 0.14);
   --glass-shadow: 0 12px 36px rgba(0, 0, 0, 0.5), 0 1px 2px rgba(0, 0, 0, 0.4);
+
+  --sheet-surface: rgba(28, 28, 30, 0.96);
 
   --status-confirmed-fg: #6ee787;
   --status-confirmed-bg: rgba(48, 209, 88, 0.16);
@@ -82,9 +88,10 @@
   --status-review-bg: rgba(255, 69, 58, 0.18);
   --status-review-border: rgba(255, 69, 58, 0.36);
 
-  --mark-confirmed: rgba(48, 209, 88, 0.22);
-  --mark-unclear: rgba(255, 159, 10, 0.24);
+  --mark-confirmed: rgba(48, 209, 88, 0.24);
+  --mark-unclear: rgba(255, 159, 10, 0.26);
   --mark-review: rgba(255, 69, 58, 0.24);
+  --mark-superseded: rgba(142, 142, 147, 0.22);
   --mark-active-ring: #2997ff;
 
   --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
@@ -106,9 +113,11 @@
     --accent-hover: #47a6ff;
     --accent-soft: rgba(41, 151, 255, 0.18);
 
-    --glass: rgba(28, 28, 30, 0.78);
+    --glass: rgba(28, 28, 30, 0.82);
     --glass-border: rgba(255, 255, 255, 0.14);
     --glass-shadow: 0 12px 36px rgba(0, 0, 0, 0.5), 0 1px 2px rgba(0, 0, 0, 0.4);
+
+    --sheet-surface: rgba(28, 28, 30, 0.96);
 
     --status-confirmed-fg: #6ee787;
     --status-confirmed-bg: rgba(48, 209, 88, 0.16);
@@ -126,9 +135,10 @@
     --status-review-bg: rgba(255, 69, 58, 0.18);
     --status-review-border: rgba(255, 69, 58, 0.36);
 
-    --mark-confirmed: rgba(48, 209, 88, 0.22);
-    --mark-unclear: rgba(255, 159, 10, 0.24);
+    --mark-confirmed: rgba(48, 209, 88, 0.24);
+    --mark-unclear: rgba(255, 159, 10, 0.26);
     --mark-review: rgba(255, 69, 58, 0.24);
+    --mark-superseded: rgba(142, 142, 147, 0.22);
     --mark-active-ring: #2997ff;
 
     --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
@@ -142,6 +152,20 @@
 
 * {
   box-sizing: border-box;
+}
+
+select {
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  appearance: none;
+  background-image: none;
+  padding-top: 0;
+  padding-bottom: 0;
+  vertical-align: middle;
+}
+
+select::-ms-expand {
+  display: none;
 }
 
 html {
@@ -158,13 +182,32 @@ body {
   letter-spacing: -0.011em;
 }
 
-/* Liquid Glass surface — ONLY for navbars, toolbars, sidebars, and modal sheets */
+/* Liquid Glass surface — ONLY for navbars & floating toolbars */
 .glass {
   background-color: var(--glass);
   backdrop-filter: blur(24px) saturate(160%);
   -webkit-backdrop-filter: blur(24px) saturate(160%);
   border: 1px solid var(--glass-border);
   box-shadow: var(--glass-shadow);
+}
+
+/* High-opacity frosted sheet surface — prevents underlying page text bleed-through */
+.sheet-surface {
+  background-color: var(--sheet-surface);
+  backdrop-filter: blur(28px) saturate(160%);
+  -webkit-backdrop-filter: blur(28px) saturate(160%);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow);
+}
+
+/* Soft backdrop fade behind sticky navbar pill so scrolled content doesn't peek harshly */
+.nav-backdrop-fade {
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--bg) 92%, transparent) 0%,
+    color-mix(in srgb, var(--bg) 72%, transparent) 68%,
+    transparent 100%
+  );
 }
 
 /* Solid opaque card surface for primary content */
@@ -208,12 +251,13 @@ body {
 .skip-link:focus {
   position: fixed;
   left: 16px;
-  top: 16px;
+  top: 74px;
   padding: 10px 16px;
   border-radius: 12px;
   background: var(--accent);
   color: #ffffff;
   font-weight: 600;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
 }
 
 @media (prefers-reduced-motion: reduce) {

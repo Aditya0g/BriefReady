@@ -4,18 +4,30 @@ export interface QuoteTarget {
   id: string;
   quote: string;
   status: ItemStatus;
+  superseded?: boolean;
+  label?: string;
 }
 
 export interface TextSegment {
   text: string;
-  itemId?: string;
+  itemIds: string[];
   status?: ItemStatus;
+  superseded?: boolean;
+  labels: string[];
   isHighlight: boolean;
 }
 
+const STATUS_PRIORITY: Record<ItemStatus, number> = {
+  needs_review: 4,
+  unclear: 3,
+  confirmed: 2,
+  missing: 1,
+};
+
 /**
- * Splits raw source text into non-overlapping segments so exact verbatim quotes
- * can be rendered as <mark> elements and scrolled to by item ID.
+ * Splits raw source text into atomic segments using interval boundary segmentation.
+ * Unlike greedy non-overlapping matching, EVERY quote target — including overlapping
+ * quotes such as Goal and Pages — maps cleanly to one or more <mark> spans.
  */
 export function buildHighlightSegments(
   sourceText: string,
@@ -28,55 +40,70 @@ export function buildHighlightSegments(
     end: number;
     id: string;
     status: ItemStatus;
+    superseded: boolean;
+    label?: string;
   }
 
   const ranges: Range[] = [];
+  const boundaries = new Set<number>([0, sourceText.length]);
+
   for (const t of targets) {
     if (!t.quote || t.quote.trim().length === 0) continue;
     const start = sourceText.indexOf(t.quote);
     if (start === -1) continue;
+    const end = start + t.quote.length;
     ranges.push({
       start,
-      end: start + t.quote.length,
+      end,
       id: t.id,
       status: t.status,
+      superseded: Boolean(t.superseded),
+      label: t.label,
     });
+    boundaries.add(start);
+    boundaries.add(end);
   }
 
-  // Sort by start ascending; prefer shorter/more specific match if tied
-  ranges.sort((a, b) => a.start - b.start || a.end - b.end);
-
-  const merged: Range[] = [];
-  for (const r of ranges) {
-    const prev = merged[merged.length - 1];
-    if (!prev || r.start >= prev.end) {
-      merged.push(r);
-    }
-  }
-
+  const sortedPoints = Array.from(boundaries).sort((a, b) => a - b);
   const segments: TextSegment[] = [];
-  let cursor = 0;
 
-  for (const r of merged) {
-    if (r.start > cursor) {
+  for (let i = 0; i < sortedPoints.length - 1; i++) {
+    const start = sortedPoints[i];
+    const end = sortedPoints[i + 1];
+    if (end <= start) continue;
+
+    const covering = ranges.filter((r) => r.start <= start && r.end >= end);
+    const text = sourceText.slice(start, end);
+
+    if (covering.length === 0) {
       segments.push({
-        text: sourceText.slice(cursor, r.start),
+        text,
+        itemIds: [],
+        labels: [],
         isHighlight: false,
       });
+      continue;
     }
-    segments.push({
-      text: sourceText.slice(r.start, r.end),
-      itemId: r.id,
-      status: r.status,
-      isHighlight: true,
-    });
-    cursor = r.end;
-  }
 
-  if (cursor < sourceText.length) {
+    // Prefer non-superseded highest-priority status for background tint
+    const activeCovering = covering.filter((r) => !r.superseded);
+    const pool = activeCovering.length > 0 ? activeCovering : covering;
+    const primary = pool.reduce((best, cur) =>
+      STATUS_PRIORITY[cur.status] > STATUS_PRIORITY[best.status] ? cur : best
+    );
+
+    const itemIds = Array.from(new Set(covering.map((r) => r.id)));
+    const labels = Array.from(
+      new Set(covering.map((r) => r.label).filter((l): l is string => Boolean(l)))
+    );
+
     segments.push({
-      text: sourceText.slice(cursor),
-      isHighlight: false,
+      text,
+      itemIds,
+      status: primary.status,
+      superseded: activeCovering.length === 0,
+      labels,
+      isHighlight: true,
     });
   }
 
