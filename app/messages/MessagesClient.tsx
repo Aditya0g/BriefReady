@@ -257,7 +257,8 @@ export default function MessagesClient() {
     t.unread && (!t.unreadBy || t.unreadBy === role || t.unreadBy === "both");
 
   const scheduleAutoReply = (thread: ConversationThread) => {
-    if (!autoReply) return;
+    // Never generate fake AI auto-replies inside real human-to-human direct chats
+    if (!autoReply || !thread.isSpecialist) return;
     const senderRole = role;
     setTypingThreadId(thread.id);
     window.setTimeout(() => {
@@ -470,19 +471,25 @@ export default function MessagesClient() {
           <h1 className="text-[28px] font-semibold tracking-[-0.025em] text-[var(--label)]">
             Messages
           </h1>
-          <button
-            type="button"
-            onClick={() => {
-              const next = role === "giver" ? "doer" : "giver";
-              setRole(next);
-              showToast(`Viewing as ${next === "giver" ? "Task Giver" : "Task Doer"}`, "info");
-            }}
-            title="Switch role perspective"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--surface)] border border-[var(--separator)] text-[12px] font-medium text-[var(--label-2)] hover:text-[var(--label)] hover:border-[var(--separator-strong)] transition-hig cursor-pointer"
-          >
-            <ArrowLeftRight className="w-3 h-3 text-[var(--accent)]" aria-hidden="true" />
-            <span>{role === "giver" ? "Task Giver" : "Task Doer"}</span>
-          </button>
+          {session?.isGuest ? (
+            <button
+              type="button"
+              onClick={() => {
+                const next = role === "giver" ? "doer" : "giver";
+                setRole(next);
+                showToast(`Viewing as ${next === "giver" ? "Task Giver" : "Task Doer"}`, "info");
+              }}
+              title="Switch guest role"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--surface)] border border-[var(--separator)] text-[12px] font-medium text-[var(--label-2)] hover:text-[var(--label)] hover:border-[var(--separator-strong)] transition-hig cursor-pointer"
+            >
+              <ArrowLeftRight className="w-3 h-3 text-[var(--accent)]" aria-hidden="true" />
+              <span>{role === "giver" ? "Task Giver" : "Task Doer"}</span>
+            </button>
+          ) : (
+            <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-[var(--surface)] border border-[var(--separator)] text-[12px] font-medium text-[var(--label-2)]">
+              {role === "giver" ? "Task Giver" : "Task Doer"}
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
@@ -531,7 +538,12 @@ export default function MessagesClient() {
           </div>
 
           <ul className="divide-y divide-[var(--separator)] overflow-y-auto flex-1 min-h-0">
-            {filteredThreads.map((t) => {
+            {filteredThreads.length === 0 ? (
+              <li className="px-4 py-8 text-center text-[13px] text-[var(--label-3)]">
+                No conversations yet
+              </li>
+            ) : (
+              filteredThreads.map((t) => {
               const isSelected = activeThread?.id === t.id;
               const disp = getThreadDisplay(t);
               const unread = isUnreadForRole(t);
@@ -583,7 +595,8 @@ export default function MessagesClient() {
                   </button>
                 </li>
               );
-            })}
+            })
+            )}
           </ul>
         </aside>
 
@@ -620,6 +633,7 @@ export default function MessagesClient() {
                     {activeDisplay.subtitle}
                   </p>
                 </div>
+                {activeThread.isSpecialist && (
                 <button
                   type="button"
                   onClick={toggleAutoReply}
@@ -631,6 +645,7 @@ export default function MessagesClient() {
                 >
                   Auto-Reply: {autoReply ? "On" : "Off"}
                 </button>
+                )}
               </div>
 
               <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3 bg-[var(--surface-2)]/40">
@@ -642,7 +657,9 @@ export default function MessagesClient() {
                   activeThread.messages.map((msg) => {
                     const msgRole =
                       msg.senderRole ?? (msg.sender === "me" ? "giver" : "doer");
-                    const isMe = msgRole === role;
+                    const isMe = msg.senderId
+                      ? msg.senderId === session?.id
+                      : msgRole === role;
                     const offerStatus =
                       msg.offer?.status ??
                       (msg.offer?.accepted ? "accepted" : "pending");
@@ -1058,8 +1075,18 @@ export default function MessagesClient() {
               </form>
             </>
           ) : (
-            <div className="flex-1 flex items-center justify-center text-[var(--label-3)] text-[14px]">
-              Select a conversation
+            <div className="flex-1 flex flex-col items-center justify-center gap-3 p-8 text-center">
+              <p className="text-[15px] font-semibold text-[var(--label)]">
+                No conversations yet
+              </p>
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={() => setNewChatOpen(true)}
+              >
+                <MessageSquarePlus className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>New Message</span>
+              </Button>
             </div>
           )}
         </section>

@@ -77,8 +77,9 @@ export function GlassNavbar() {
 
   const handleSignOut = () => {
     setMenuOpen(false);
-    signOut();
-    router.push("/signin");
+    void signOut().then(() => {
+      router.push("/signin");
+    });
   };
 
   const isDashActive =
@@ -225,18 +226,20 @@ export function GlassNavbar() {
                     </div>
 
                     <div className="pt-1 space-y-0.5">
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={handleToggleRole}
-                        className="w-full min-h-[36px] px-3 rounded-[9px] text-[13px] font-medium text-[var(--label)] hover:bg-[var(--separator)] inline-flex items-center gap-2 transition-hig cursor-pointer"
-                      >
-                        <ArrowLeftRight
-                          className="w-3.5 h-3.5 text-[var(--accent)]"
-                          aria-hidden="true"
-                        />
-                        Switch to {role === "giver" ? "Doer" : "Giver"}
-                      </button>
+                      {session.isGuest && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={handleToggleRole}
+                          className="w-full min-h-[36px] px-3 rounded-[9px] text-[13px] font-medium text-[var(--label)] hover:bg-[var(--separator)] inline-flex items-center gap-2 transition-hig cursor-pointer"
+                        >
+                          <ArrowLeftRight
+                            className="w-3.5 h-3.5 text-[var(--accent)]"
+                            aria-hidden="true"
+                          />
+                          Switch Guest to {role === "giver" ? "Doer" : "Giver"}
+                        </button>
+                      )}
                       <button
                         type="button"
                         role="menuitem"

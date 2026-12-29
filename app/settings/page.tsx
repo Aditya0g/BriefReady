@@ -73,8 +73,9 @@ function SettingsContent() {
   };
 
   const handleSignOut = () => {
-    signOut();
-    router.push("/signin");
+    void signOut().then(() => {
+      router.push("/signin");
+    });
   };
 
   const handleResetAll = async () => {
@@ -114,21 +115,27 @@ function SettingsContent() {
 
         <div className="px-5 py-4 flex flex-wrap items-center justify-between gap-4">
           <p className="text-[14.5px] font-medium text-[var(--label)]">Role</p>
-          <SegmentedControl<UserRole>
-            ariaLabel="Switch role"
-            value={role}
-            onChange={(next) => {
-              setRole(next);
-              showToast(
-                next === "giver" ? "Task Giver" : "Task Doer",
-                "info"
-              );
-            }}
-            options={[
-              { value: "doer", label: "Task Doer" },
-              { value: "giver", label: "Task Giver" },
-            ]}
-          />
+          {session?.isGuest ? (
+            <SegmentedControl<UserRole>
+              ariaLabel="Switch guest role"
+              value={role}
+              onChange={(next) => {
+                setRole(next);
+                showToast(
+                  next === "giver" ? "Task Giver" : "Task Doer",
+                  "info"
+                );
+              }}
+              options={[
+                { value: "doer", label: "Task Doer" },
+                { value: "giver", label: "Task Giver" },
+              ]}
+            />
+          ) : (
+            <span className="px-3 py-1 rounded-full bg-[var(--surface-2)] border border-[var(--separator)] text-[13px] font-medium text-[var(--label)]">
+              {role === "giver" ? "Task Giver" : "Task Doer"}
+            </span>
+          )}
         </div>
 
         <div className="px-5 py-4 flex flex-wrap items-center justify-between gap-4">

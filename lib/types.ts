@@ -80,6 +80,8 @@ export interface BriefProposal {
   deliveryDays: number;
   note?: string;
   doerName: string;
+  doerId?: string;
+  giverId?: string;
   clientName?: string;
   milestones: OrderMilestone[];
   status: "pending" | "accepted" | "declined";
@@ -103,6 +105,12 @@ export interface Brief {
   linkedThreadId?: string;
   clientName?: string;
   doerName?: string;
+  ownerId?: string;
+  ownerRole?: UserRole;
+  giverId?: string;
+  assignedDoerId?: string;
+  visibility?: "shared" | "private";
+  isDemo?: boolean;
   isPublished?: boolean;
   proposal?: BriefProposal;
   createdAt: string;
@@ -121,6 +129,7 @@ export interface UserSession {
   name: string;
   role: UserRole;
   isGuest: boolean;
+  token?: string;
   signedInAt: string;
 }
 
@@ -318,6 +327,8 @@ export const BriefProposalSchema = z.object({
   deliveryDays: z.number().int().min(1),
   note: z.string().max(2000).optional(),
   doerName: z.string(),
+  doerId: z.string().optional(),
+  giverId: z.string().optional(),
   clientName: z.string().optional(),
   milestones: z.array(OrderMilestoneSchema),
   status: z.enum(["pending", "accepted", "declined"]),
@@ -341,6 +352,12 @@ export const BriefSchema = z.object({
   linkedThreadId: z.string().optional(),
   clientName: z.string().optional(),
   doerName: z.string().optional(),
+  ownerId: z.string().optional(),
+  ownerRole: UserRoleSchema.optional(),
+  giverId: z.string().optional(),
+  assignedDoerId: z.string().optional(),
+  visibility: z.enum(["shared", "private"]).optional(),
+  isDemo: z.boolean().optional(),
   isPublished: z.boolean().optional(),
   proposal: BriefProposalSchema.optional(),
   createdAt: z.string(),
@@ -526,6 +543,8 @@ export interface MarketplaceOrder {
   sellerAvatar: string;
   clientName?: string;
   clientAvatar?: string;
+  giverId?: string;
+  doerId?: string;
   image: string;
   tierLabel: string;
   status: OrderStatus;
@@ -533,6 +552,7 @@ export interface MarketplaceOrder {
   dueLabel: string;
   price: number;
   revisionsLeft: string;
+  proposalNote?: string;
   briefId?: string;
   briefTitle?: string;
   briefGoals?: string;
@@ -540,6 +560,7 @@ export interface MarketplaceOrder {
   milestones?: OrderMilestone[];
   deliveries?: OrderDelivery[];
   revisionNote?: string;
+  isDemo?: boolean;
   createdAt?: string;
 }
 
@@ -579,6 +600,7 @@ export interface ChatQuestionsCard {
 export interface ChatMessage {
   id: string;
   sender: "me" | "them";
+  senderId?: string;
   senderRole?: UserRole;
   senderName?: string;
   text: string;
@@ -596,12 +618,16 @@ export interface ConversationThread {
   avatar: string;
   clientName?: string;
   clientAvatar?: string;
+  giverId?: string;
+  doerId?: string;
+  participantIds?: string[];
   statusText: string;
   lastTimestamp: string;
   preview: string;
   unread: boolean;
   unreadBy?: UserRole | "both" | null;
   isSpecialist?: boolean;
+  isDemo?: boolean;
   orderId?: string;
   serviceId?: string;
   briefId?: string;
@@ -806,4 +832,21 @@ export const ShareCreateRequestSchema = z.object({
 
 export const SuggestTalentRequestSchema = z.object({
   brief: BriefSchema,
+});
+
+export const SignUpRequestSchema = z.object({
+  name: z.string().trim().min(1, "Enter your name.").max(80),
+  email: z.string().trim().email("Enter a valid email address."),
+  password: z.string().min(6, "Password must be at least 6 characters."),
+  role: UserRoleSchema,
+});
+
+export const SignInRequestSchema = z.object({
+  email: z.string().trim().email("Enter a valid email address."),
+  password: z.string().min(6, "Password must be at least 6 characters."),
+});
+
+export const GuestAuthRequestSchema = z.object({
+  role: UserRoleSchema.optional(),
+  existingGuestId: z.string().max(120).optional(),
 });

@@ -1,4 +1,5 @@
 import React, { Suspense } from "react";
+import { AuthGuard } from "@/components/nav/AuthGuard";
 import MessagesClient from "./MessagesClient";
 
 export default function MessagesPage() {
@@ -10,7 +11,9 @@ export default function MessagesPage() {
         </div>
       }
     >
-      <MessagesClient />
+      <AuthGuard>
+        <MessagesClient />
+      </AuthGuard>
     </Suspense>
   );
 }

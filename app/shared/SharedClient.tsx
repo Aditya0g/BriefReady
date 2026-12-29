@@ -40,7 +40,6 @@ export default function SharedClient() {
     syncBrief,
     openBriefChat,
     acceptBriefProposal,
-    sendThreadMessage,
   } = useApp();
 
   const code = searchParams.get("code");
@@ -151,26 +150,37 @@ export default function SharedClient() {
   const proposal = brief.proposal;
   const recommendedRole =
     kind === "questions" || kind === "proposal" ? "giver" : "doer";
+  const signInNextHref = `/signin?next=${encodeURIComponent(
+    code ? `/shared?code=${code}` : "/shared"
+  )}`;
+  const isProposalWrongUser = Boolean(
+    isProposal &&
+      session &&
+      brief.giverId &&
+      session.id !== brief.giverId
+  );
 
-  const ensureRoleSession = () => {
+  const ensureRoleSession = async (): Promise<boolean> => {
     if (!session) {
-      continueAsGuest(recommendedRole);
-    } else {
+      await continueAsGuest(recommendedRole);
+      return true;
+    }
+    if (session.isGuest && session.role !== recommendedRole) {
       setRole(recommendedRole);
     }
+    return true;
   };
 
   const handleAcceptProposal = async () => {
-    if (!proposal) return;
+    if (!proposal || isProposalWrongUser) return;
     setBusy(true);
     try {
-      ensureRoleSession();
+      await ensureRoleSession();
       const toSave: Brief = {
         ...brief,
         title: customTitle.trim() || brief.title,
         updatedAt: new Date().toISOString(),
       };
-      syncBrief(toSave);
       const res = await acceptBriefProposal(toSave);
       if (res) {
         showToast("Proposal accepted", "success");
@@ -187,35 +197,15 @@ export default function SharedClient() {
     if (!proposal) return;
     setBusy(true);
     try {
-      ensureRoleSession();
+      await ensureRoleSession();
       const toSave: Brief = {
         ...brief,
         title: customTitle.trim() || brief.title,
         doerName: proposal.doerName,
         updatedAt: new Date().toISOString(),
       };
-      syncBrief(toSave);
       const thread = await openBriefChat(toSave, undefined, proposal.doerName);
       if (thread) {
-        const hasOffer = thread.messages.some(
-          (m) => m.offer && m.offer.title === proposal.title
-        );
-        if (!hasOffer) {
-          await sendThreadMessage(thread.id, {
-            text: `Proposal from ${proposal.doerName}: "${proposal.title}" ($${proposal.price}, ${proposal.deliveryDays} days).${
-              proposal.note ? `\n\n${proposal.note}` : ""
-            }`,
-            senderRole: "doer",
-            senderName: proposal.doerName,
-            offer: {
-              title: proposal.title,
-              price: proposal.price,
-              deliveryDays: proposal.deliveryDays,
-              note: proposal.note,
-              briefId: toSave.id,
-            },
-          });
-        }
         showToast(`Opened chat with ${proposal.doerName}`, "success");
         router.push(`/messages?thread=${encodeURIComponent(thread.id)}`);
       } else {
@@ -229,10 +219,14 @@ export default function SharedClient() {
   const handleImport = async () => {
     setBusy(true);
     try {
-      ensureRoleSession();
+      await ensureRoleSession();
       const chosenTitle = customTitle.trim() || brief.title;
 
-      if (kind === "answers" && existingBrief) {
+      // Keep ownership intact — never overwrite ownerId / giverId when opening someone else's brief
+      const isMyOwn =
+        !brief.ownerId || (session && brief.ownerId === session.id);
+
+      if (kind === "answers" && existingBrief && isMyOwn) {
         const incomingByDim = new Map(
           brief.items.map((i) => [i.dimension.toLowerCase(), i])
         );
@@ -271,28 +265,35 @@ export default function SharedClient() {
             countBlockingOpen(mergedItems) === 0 ? "aligned" : "answers_sent",
           updatedAt: new Date().toISOString(),
         };
-        syncBrief(merged);
+        await syncBrief(merged);
         await openBriefChat(merged);
         showToast("Merged", "success");
         router.push(`/workspace/${existingBrief.id}`);
         return;
       }
 
-      const toSave: Brief = {
-        ...brief,
-        title: chosenTitle,
-        handoffStage:
-          kind === "request"
-            ? "awaiting_questions"
-            : kind === "questions"
-              ? "questions_sent"
-              : "answers_sent",
-        updatedAt: new Date().toISOString(),
-      };
-      syncBrief(toSave);
-      await openBriefChat(toSave);
-      showToast("Imported", "success");
-      router.push(`/workspace/${toSave.id}`);
+      if (isMyOwn && !brief.ownerId) {
+        const toSave: Brief = {
+          ...brief,
+          title: chosenTitle,
+          ownerId: session?.id,
+          ownerRole: session?.role ?? recommendedRole,
+          handoffStage:
+            kind === "request"
+              ? "awaiting_questions"
+              : kind === "questions"
+                ? "questions_sent"
+                : "answers_sent",
+          updatedAt: new Date().toISOString(),
+        };
+        await syncBrief(toSave);
+      }
+
+      if (session) {
+        await openBriefChat(brief);
+      }
+      showToast("Opened brief", "success");
+      router.push(`/workspace/${brief.id}`);
     } finally {
       setBusy(false);
     }
@@ -450,27 +451,51 @@ export default function SharedClient() {
           >
             Cancel
           </Link>
-          {isProposal && proposal ? (
+          {!session ? (
             <div className="flex flex-wrap items-center gap-2">
               <Button
                 variant="secondary"
                 size="lg"
                 disabled={busy}
-                onClick={() => void handleSaveProposalAndChat()}
+                onClick={() => void handleImport()}
               >
-                <MessageSquare className="w-4 h-4" aria-hidden="true" />
-                <span>Save &amp; Message {proposal.doerName}</span>
+                Continue as Guest
               </Button>
-              <Button
-                variant="primary"
-                size="lg"
-                disabled={busy}
-                onClick={() => void handleAcceptProposal()}
+              <Link
+                href={signInNextHref}
+                className="inline-flex items-center justify-center gap-2 min-h-[48px] px-6 rounded-full text-[15.5px] font-medium bg-[var(--accent)] text-white hover:bg-[var(--accent-hover)] transition-hig"
               >
-                <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
-                <span>Accept Proposal &amp; Start (${proposal.price})</span>
-              </Button>
+                <span>Sign In to Continue</span>
+                <ArrowRight className="w-4 h-4" aria-hidden="true" />
+              </Link>
             </div>
+          ) : isProposal && proposal ? (
+            isProposalWrongUser ? (
+              <p className="text-[13.5px] font-medium text-[var(--status-unclear-fg)]">
+                Only {brief.clientName || "the project owner"} can accept this proposal.
+              </p>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="secondary"
+                  size="lg"
+                  disabled={busy}
+                  onClick={() => void handleSaveProposalAndChat()}
+                >
+                  <MessageSquare className="w-4 h-4" aria-hidden="true" />
+                  <span>Save &amp; Message {proposal.doerName}</span>
+                </Button>
+                <Button
+                  variant="primary"
+                  size="lg"
+                  disabled={busy}
+                  onClick={() => void handleAcceptProposal()}
+                >
+                  <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
+                  <span>Accept Proposal &amp; Start (${proposal.price})</span>
+                </Button>
+              </div>
+            )
           ) : (
             <Button
               variant="primary"

@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   ChevronDown,
   Compass,
+  Eye,
   FileText,
   HelpCircle,
   Loader2,
@@ -104,8 +105,12 @@ function WorkspaceInner() {
   const [submitOpen, setSubmitOpen] = useState(false);
   const [clearOpen, setClearOpen] = useState(false);
 
+  const editingTitleRef = useRef(false);
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
+  useEffect(() => {
+    editingTitleRef.current = editingTitle;
+  }, [editingTitle]);
 
   useEffect(() => {
     const id = params?.id;
@@ -116,8 +121,15 @@ function WorkspaceInner() {
     if (fromState) {
       const frame = window.requestAnimationFrame(() => {
         if (cancelled) return;
-        setBrief(fromState);
-        setTitleDraft(fromState.title);
+        setBrief((prev) => {
+          if (prev && prev.id === fromState.id && prev.updatedAt === fromState.updatedAt) {
+            return prev;
+          }
+          return fromState;
+        });
+        if (!editingTitleRef.current) {
+          setTitleDraft((prev) => (prev === fromState.title ? prev : fromState.title));
+        }
         setLoaded(true);
       });
       return () => {
@@ -126,7 +138,15 @@ function WorkspaceInner() {
       };
     }
 
-    fetch(`/api/briefs/${encodeURIComponent(id)}`)
+    const tokenHeader: Record<string, string> = {};
+    if (session?.token) {
+      tokenHeader.Authorization = `Bearer ${session.token}`;
+    }
+
+    fetch(`/api/briefs/${encodeURIComponent(id)}`, {
+      cache: "no-store",
+      headers: tokenHeader,
+    })
       .then(async (r) => {
         if (!r.ok) return null;
         const data = (await r.json()) as { brief?: Brief };
@@ -135,7 +155,9 @@ function WorkspaceInner() {
       .then((remote) => {
         if (cancelled) return;
         setBrief(remote);
-        setTitleDraft(remote?.title ?? "");
+        if (!editingTitleRef.current) {
+          setTitleDraft(remote?.title ?? "");
+        }
         setLoaded(true);
       })
       .catch(() => {
@@ -145,7 +167,7 @@ function WorkspaceInner() {
     return () => {
       cancelled = true;
     };
-  }, [params?.id, briefs]);
+  }, [params?.id, briefs, session]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -167,19 +189,26 @@ function WorkspaceInner() {
 
   const linkedOrder = useMemo(() => {
     if (!brief) return undefined;
+    const matching = orders.filter((o) => o.briefId === brief.id);
     return (
+      matching.find((o) => o.status === "active" || o.status === "review" || o.status === "completed") ??
       (brief.linkedOrderId
         ? orders.find((o) => o.id === brief.linkedOrderId)
-        : undefined) ?? orders.find((o) => o.briefId === brief.id)
+        : undefined) ??
+      matching[0]
+    );
+  }, [brief, orders]);
+
+  const incomingProposals = useMemo(() => {
+    if (!brief) return [];
+    return orders.filter(
+      (o) => o.briefId === brief.id && o.status === "proposed"
     );
   }, [brief, orders]);
 
   const linkedThread = useMemo(() => {
     if (!brief) return undefined;
     return (
-      (brief.linkedThreadId
-        ? threads.find((t) => t.id === brief.linkedThreadId)
-        : undefined) ??
       (linkedOrder
         ? threads.find((t) => t.orderId === linkedOrder.id)
         : undefined) ??
@@ -221,7 +250,32 @@ function WorkspaceInner() {
   }
 
   const openCount = countBlockingOpen(brief.items);
-  const isGiver = effectiveRole === "giver";
+  const isGiver = session?.isGuest ? effectiveRole === "giver" : role === "giver";
+  const isOwnerGiver = Boolean(
+    isGiver &&
+      session &&
+      (brief.isDemo ||
+        brief.giverId === session.id ||
+        brief.ownerId === session.id)
+  );
+  const isAssignedDoer = Boolean(
+    !isGiver &&
+      session &&
+      (brief.isDemo ||
+        brief.assignedDoerId === session.id ||
+        (brief.ownerRole === "doer" && brief.ownerId === session.id))
+  );
+  const isOtherGiver = Boolean(isGiver && !isOwnerGiver);
+  const isOtherDoerOnAssigned = Boolean(
+    !isGiver &&
+      brief.assignedDoerId &&
+      session &&
+      brief.assignedDoerId !== session.id
+  );
+  const isOpenDoer = !isGiver && !isAssignedDoer && !isOtherDoerOnAssigned;
+  const canEditBrief = isOwnerGiver || isAssignedDoer;
+  const canManageTitle =
+    Boolean(session && (brief.ownerId === session.id || brief.giverId === session.id || brief.isDemo));
   const doneMilestones = linkedOrder?.milestones?.filter((m) => m.done).length ?? 0;
   const totalMilestones = linkedOrder?.milestones?.length ?? 0;
 
@@ -632,7 +686,7 @@ function WorkspaceInner() {
             {isGiver ? "Requests" : "Briefs"}
           </Link>
 
-          {editingTitle ? (
+          {editingTitle && canManageTitle ? (
             <div className="flex items-center gap-2 pt-0.5">
               <input
                 value={titleDraft}
@@ -655,34 +709,42 @@ function WorkspaceInner() {
             </div>
           ) : (
             <h1 className="text-[26px] sm:text-[30px] font-semibold tracking-[-0.025em] text-[var(--label)] leading-tight">
-              <button
-                type="button"
-                onClick={() => setEditingTitle(true)}
-                title="Rename brief"
-                className="group inline-flex items-center gap-2 text-left hover:text-[var(--accent)] transition-hig cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-              >
+              {canManageTitle ? (
+                <button
+                  type="button"
+                  onClick={() => setEditingTitle(true)}
+                  title="Rename brief"
+                  className="group inline-flex items-center gap-2 text-left hover:text-[var(--accent)] transition-hig cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                >
+                  <span>{brief.title}</span>
+                  <Pencil
+                    className="w-4 h-4 text-[var(--label-3)] group-hover:text-[var(--accent)] shrink-0 transition-hig"
+                    aria-hidden="true"
+                  />
+                </button>
+              ) : (
                 <span>{brief.title}</span>
-                <Pencil
-                  className="w-4 h-4 text-[var(--label-3)] group-hover:text-[var(--accent)] shrink-0 transition-hig"
-                  aria-hidden="true"
-                />
-              </button>
+              )}
             </h1>
           )}
 
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-[var(--label-2)] pt-0.5">
-            <Select
-              aria-label="Project category"
-              compact
-              value={brief.category}
-              onChange={(e) => handleCategoryChange(e.target.value as Category)}
-            >
-              {CATEGORIES.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
-            </Select>
+            {canManageTitle ? (
+              <Select
+                aria-label="Project category"
+                compact
+                value={brief.category}
+                onChange={(e) => handleCategoryChange(e.target.value as Category)}
+              >
+                {CATEGORIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </Select>
+            ) : (
+              <span className="font-medium text-[var(--label)]">{brief.category}</span>
+            )}
             <span className="hidden sm:inline text-[var(--label-3)]" aria-hidden="true">·</span>
             <ProgressIndicator openCount={openCount} />
             {brief.clientName && (
@@ -692,6 +754,14 @@ function WorkspaceInner() {
                   Client: <strong className="font-medium text-[var(--label)]">{brief.clientName}</strong>
                 </span>
               </>
+            )}
+            {(isOtherGiver || isOtherDoerOnAssigned) && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11.5px] font-medium bg-[var(--surface-inset)] text-[var(--label-2)]">
+                <Eye className="w-3 h-3" aria-hidden="true" />
+                {isOtherGiver
+                  ? `View only · Posted by ${brief.clientName || "Task Giver"}`
+                  : `View only · Assigned to ${brief.doerName || "Task Doer"}`}
+              </span>
             )}
             {linkedOrder && (
               <>
@@ -706,11 +776,13 @@ function WorkspaceInner() {
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           {!isGiver ? (
-            <Button size="sm" variant="secondary" onClick={() => void handleOpenChat()}>
-              <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Message Client</span>
-            </Button>
-          ) : (
+            !isOtherDoerOnAssigned && (
+              <Button size="sm" variant="secondary" onClick={() => void handleOpenChat()}>
+                <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Message Client</span>
+              </Button>
+            )
+          ) : isOwnerGiver ? (
             <>
               {!linkedOrder && (
                 <Button
@@ -733,7 +805,7 @@ function WorkspaceInner() {
                 </Button>
               )}
             </>
-          )}
+          ) : null}
 
           <div ref={menuRef} className="relative">
             <Button
@@ -779,7 +851,7 @@ function WorkspaceInner() {
                     Send Questions to Chat
                   </button>
                 )}
-                {!isGiver && (
+                {!isGiver && !isOtherDoerOnAssigned && (
                   <button
                     type="button"
                     role="menuitem"
@@ -833,38 +905,44 @@ function WorkspaceInner() {
                   Markdown (.md)
                 </button>
 
-                <div className="my-1 border-t border-[var(--separator)]" />
+                {(session?.isGuest || canManageTitle) && (
+                  <div className="my-1 border-t border-[var(--separator)]" />
+                )}
 
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    setRole(isGiver ? "doer" : "giver");
-                  }}
-                  className="w-full min-h-[36px] px-3 rounded-[9px] text-[13px] text-[var(--label)] hover:bg-[var(--separator)] inline-flex items-center gap-2.5 cursor-pointer"
-                >
-                  <ArrowLeftRight className="w-3.5 h-3.5 text-[var(--label-2)]" aria-hidden="true" />
-                  Switch to {isGiver ? "Doer" : "Giver"}
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    setClearOpen(true);
-                  }}
-                  className="w-full min-h-[36px] px-3 rounded-[9px] text-[13px] text-[var(--status-review-fg)] hover:bg-[var(--status-review-bg)] inline-flex items-center gap-2.5 cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                  Clear Workspace
-                </button>
+                {session?.isGuest && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setRole(isGiver ? "doer" : "giver");
+                    }}
+                    className="w-full min-h-[36px] px-3 rounded-[9px] text-[13px] text-[var(--label)] hover:bg-[var(--separator)] inline-flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <ArrowLeftRight className="w-3.5 h-3.5 text-[var(--label-2)]" aria-hidden="true" />
+                    Switch Guest to {isGiver ? "Doer" : "Giver"}
+                  </button>
+                )}
+                {canManageTitle && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setClearOpen(true);
+                    }}
+                    className="w-full min-h-[36px] px-3 rounded-[9px] text-[13px] text-[var(--status-review-fg)] hover:bg-[var(--status-review-bg)] inline-flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    Clear Workspace
+                  </button>
+                )}
               </div>
             )}
           </div>
 
           {!isGiver ? (
-            !linkedOrder ? (
+            isOtherDoerOnAssigned ? null : !linkedOrder ? (
               <Button size="sm" variant="primary" onClick={() => setStartOpen(true)}>
                 <Briefcase className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Start Project</span>
@@ -901,7 +979,7 @@ function WorkspaceInner() {
                 <span>Completed</span>
               </Button>
             )
-          ) : linkedOrder?.status === "proposed" ? (
+          ) : !isOwnerGiver ? null : linkedOrder?.status === "proposed" ? (
             <Button
               size="sm"
               variant="primary"
@@ -974,11 +1052,68 @@ function WorkspaceInner() {
         />
       )}
 
+      {workspaceTab === "brief" && isOwnerGiver && incomingProposals.length > 0 && (
+        <section className="surface-card rounded-[18px] p-5 space-y-3">
+          <p className="text-[12px] font-semibold uppercase tracking-[0.06em] text-[var(--accent)]">
+            Incoming Proposals ({incomingProposals.length})
+          </p>
+          <div className="divide-y divide-[var(--separator)]">
+            {incomingProposals.map((prop) => (
+              <div
+                key={prop.id}
+                className="py-3 first:pt-1 last:pb-1 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <p className="text-[14.5px] font-semibold text-[var(--label)]">
+                    {prop.sellerName} · ${prop.price}
+                  </p>
+                  <p className="text-[13px] text-[var(--label-2)]">
+                    {prop.dueLabel}
+                    {prop.proposalNote ? ` — ${prop.proposalNote}` : ""}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      const t = threads.find(
+                        (item) =>
+                          item.orderId === prop.id ||
+                          (item.briefId === brief.id && item.doerId === prop.doerId)
+                      );
+                      router.push(
+                        t ? `/messages?thread=${encodeURIComponent(t.id)}` : "/messages"
+                      );
+                    }}
+                  >
+                    Message {prop.sellerName}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    onClick={async () => {
+                      const ok = await updateOrderStatus(prop.id, "accept_proposal");
+                      if (ok) {
+                        setWorkspaceTab("work");
+                        showToast(`Accepted ${prop.sellerName}'s proposal`, "success");
+                      }
+                    }}
+                  >
+                    Accept (${prop.price})
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       {workspaceTab === "work" && linkedOrder ? (
         <WorkExecutionPane
           brief={brief}
           order={linkedOrder}
-          role={effectiveRole}
+          role={isGiver ? "giver" : "doer"}
           onToggleMilestone={async (milestoneId) => {
             await updateOrderStatus(linkedOrder.id, "toggle_milestone", {
               milestoneId,
@@ -1016,7 +1151,7 @@ function WorkspaceInner() {
           }}
           onOpenChat={() => void handleOpenChat()}
         />
-      ) : isGiver ? (
+      ) : isOwnerGiver ? (
         <GiverWorkspaceView
           brief={brief}
           onSaveAnswers={handleGiverSaveAnswers}
@@ -1050,8 +1185,10 @@ function WorkspaceInner() {
                 supersededQuotes={brief.supersededQuotes}
                 activeItemId={activeItemId}
                 onSelectMark={handleSelectSourceMark}
-                onAnalyzeNewMessage={handleAnalyzeNewInWorkspace}
-                onClearRequest={() => setClearOpen(true)}
+                onAnalyzeNewMessage={
+                  canEditBrief ? handleAnalyzeNewInWorkspace : undefined
+                }
+                onClearRequest={canManageTitle ? () => setClearOpen(true) : undefined}
                 reanalyzing={reanalyzing}
               />
             </div>
@@ -1064,6 +1201,7 @@ function WorkspaceInner() {
               <BriefPane
                 items={brief.items}
                 activeItemId={activeItemId}
+                readOnly={!canEditBrief || isOpenDoer}
                 onFocusQuote={handleFocusQuote}
                 onSaveEdit={handleSaveItemEdit}
                 onApplySuggestion={handleApplySuggestion}

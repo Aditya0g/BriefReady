@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
+import { Select } from "@/components/ui/Select";
 import type { BriefItem, ItemStatus } from "@/lib/types";
 
 const CUSTOM_OPTION_PATTERN = /^(something else|other|custom)\.?$/i;
@@ -21,6 +22,7 @@ const CUSTOM_OPTION_PATTERN = /^(something else|other|custom)\.?$/i;
 export function BriefItemRow({
   item,
   highlighted,
+  readOnly = false,
   onFocusQuote,
   onSaveEdit,
   onApplySuggestion,
@@ -29,6 +31,7 @@ export function BriefItemRow({
 }: {
   item: BriefItem;
   highlighted: boolean;
+  readOnly?: boolean;
   onFocusQuote: (itemId: string) => void;
   onSaveEdit: (itemId: string, nextValue: string, nextStatus: ItemStatus) => void;
   onApplySuggestion: (itemId: string, suggestion: string) => void;
@@ -97,18 +100,17 @@ export function BriefItemRow({
             }}
           />
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <select
+            <Select
               aria-label="Field status"
+              compact
               value={draftStatus}
               onChange={(e) => setDraftStatus(e.target.value as ItemStatus)}
-              className="h-[36px] px-3 rounded-[9px] bg-[var(--surface)] border border-[var(--separator-strong)] text-[13px] text-[var(--label)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer"
-              style={{ appearance: "auto", WebkitAppearance: "menulist" }}
             >
               <option value="confirmed">Confirmed</option>
               <option value="unclear">Unclear</option>
               <option value="needs_review">Needs Review</option>
               <option value="missing">Missing (To be confirmed)</option>
-            </select>
+            </Select>
             <div className="flex items-center gap-2">
               <Button
                 size="sm"
@@ -195,7 +197,7 @@ export function BriefItemRow({
               </p>
             )}
 
-            {item.suggestions && item.suggestions.length > 0 && !item.outOfScope && (
+            {!readOnly && item.suggestions && item.suggestions.length > 0 && !item.outOfScope && (
               <div className="flex flex-wrap items-center gap-1.5 pt-1">
                 <span className="text-[11.5px] text-[var(--label-3)] mr-0.5">
                   Options:
@@ -220,6 +222,7 @@ export function BriefItemRow({
           </div>
 
           {/* Right: Quiet contextual row actions */}
+          {!readOnly && (
           <div className="flex items-center gap-0.5 shrink-0 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition-hig pt-0.5">
             <button
               type="button"
@@ -256,6 +259,7 @@ export function BriefItemRow({
               <span className="sr-only">Click quote to highlight</span>
             )}
           </div>
+          )}
         </div>
       )}
     </div>
