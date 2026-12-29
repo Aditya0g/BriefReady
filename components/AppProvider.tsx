@@ -22,6 +22,7 @@ import type {
   ConversationThread,
   MarketplaceOrder,
   OrderMilestone,
+  OrderStatus,
   ServiceItem,
   ThemeMode,
   TierKey,
@@ -289,6 +290,138 @@ function threadsFingerprint(list: ConversationThread[]): string {
     .join("|");
 }
 
+const ORDER_STATUS_RANK: Record<OrderStatus, number> = {
+  draft: 0,
+  proposed: 1,
+  active: 2,
+  review: 3,
+  completed: 4,
+};
+
+function mergeClientBriefs(
+  remote: Brief[],
+  local: Brief[],
+  userId: string,
+  deletedIds: Set<string>
+): { merged: Brief[]; missingForServer: Brief[] } {
+  const remoteById = new Map(remote.map((b) => [b.id, b]));
+  const mergedMap = new Map(remote.map((b) => [b.id, b]));
+  const missingForServer: Brief[] = [];
+
+  for (const b of local) {
+    if (b.isDemo || deletedIds.has(b.id)) continue;
+    const isParticipant =
+      b.ownerId === userId ||
+      b.giverId === userId ||
+      b.assignedDoerId === userId;
+    if (!isParticipant) continue;
+
+    const r = remoteById.get(b.id);
+    if (!r) {
+      mergedMap.set(b.id, b);
+      missingForServer.push(b);
+    } else if ((b.updatedAt || "") > (r.updatedAt || "")) {
+      mergedMap.set(b.id, b);
+      missingForServer.push(b);
+    }
+  }
+
+  const merged = Array.from(mergedMap.values()).sort((a, b) =>
+    (b.updatedAt || "").localeCompare(a.updatedAt || "")
+  );
+  return { merged, missingForServer };
+}
+
+function mergeClientOrders(
+  remote: MarketplaceOrder[],
+  local: MarketplaceOrder[],
+  userId: string
+): { merged: MarketplaceOrder[]; missingForServer: MarketplaceOrder[] } {
+  const remoteById = new Map(remote.map((o) => [o.id, o]));
+  const mergedMap = new Map(remote.map((o) => [o.id, o]));
+  const missingForServer: MarketplaceOrder[] = [];
+
+  for (const o of local) {
+    if (o.isDemo) continue;
+    if (o.giverId !== userId && o.doerId !== userId) continue;
+
+    const r = remoteById.get(o.id);
+    if (!r) {
+      mergedMap.set(o.id, o);
+      missingForServer.push(o);
+    } else {
+      const localRank = ORDER_STATUS_RANK[o.status] ?? 0;
+      const remoteRank = ORDER_STATUS_RANK[r.status] ?? 0;
+      const localDeliv = o.deliveries?.length ?? 0;
+      const remoteDeliv = r.deliveries?.length ?? 0;
+      if (localRank > remoteRank || localDeliv > remoteDeliv) {
+        mergedMap.set(o.id, o);
+        missingForServer.push(o);
+      }
+    }
+  }
+
+  return { merged: Array.from(mergedMap.values()), missingForServer };
+}
+
+function mergeClientThreads(
+  remote: ConversationThread[],
+  local: ConversationThread[],
+  userId: string
+): { merged: ConversationThread[]; missingForServer: ConversationThread[] } {
+  const remoteById = new Map(remote.map((t) => [t.id, t]));
+  const mergedMap = new Map(remote.map((t) => [t.id, t]));
+  const missingForServer: ConversationThread[] = [];
+
+  for (const t of local) {
+    if (t.isDemo) continue;
+    const isParticipant = Boolean(
+      t.participantIds?.includes(userId) ||
+        t.giverId === userId ||
+        t.doerId === userId
+    );
+    if (!isParticipant) continue;
+
+    const r = remoteById.get(t.id);
+    if (!r) {
+      mergedMap.set(t.id, t);
+      missingForServer.push(t);
+    } else {
+      const remoteMsgIds = new Set(r.messages.map((m) => m.id));
+      const extraMsgs = t.messages.filter((m) => !remoteMsgIds.has(m.id));
+      let hasNewerOfferState = false;
+      const mergedMessages = r.messages.map((rm) => {
+        if (!rm.offer) return rm;
+        const lm = t.messages.find((m) => m.id === rm.id);
+        if (
+          lm?.offer &&
+          (lm.offer.status === "accepted" || lm.offer.status === "declined") &&
+          lm.offer.status !== rm.offer.status
+        ) {
+          hasNewerOfferState = true;
+          return { ...rm, offer: { ...rm.offer, ...lm.offer } };
+        }
+        return rm;
+      });
+      if (extraMsgs.length > 0 || hasNewerOfferState) {
+        const unioned: ConversationThread = {
+          ...r,
+          orderId: r.orderId ?? t.orderId,
+          briefId: r.briefId ?? t.briefId,
+          participantIds: Array.from(
+            new Set([...(r.participantIds ?? []), ...(t.participantIds ?? [])])
+          ),
+          messages: [...mergedMessages, ...extraMsgs],
+        };
+        mergedMap.set(t.id, unioned);
+        missingForServer.push(unioned);
+      }
+    }
+  }
+
+  return { merged: Array.from(mergedMap.values()), missingForServer };
+}
+
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [session, setSessionState] = useState<UserSession | null>(null);
   const [authReady, setAuthReady] = useState(false);
@@ -311,7 +444,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const pendingMutationsRef = useRef(0);
   const lastMutationAtRef = useRef(0);
   const deletedBriefIdsRef = useRef<Set<string>>(new Set());
-  const hydratedBriefsRef = useRef<Set<string>>(new Set());
+  const lastHydrateFpRef = useRef("");
 
   const briefsFpRef = useRef("");
   const ordersFpRef = useRef("");
@@ -400,6 +533,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const clearInMemoryUserData = useCallback(() => {
     lastRevRef.current = -1;
+    lastHydrateFpRef.current = "";
     briefsFpRef.current = "";
     ordersFpRef.current = "";
     threadsFpRef.current = "";
@@ -447,6 +581,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         name: nextSession.name,
         role: nextSession.role,
         isGuest: nextSession.isGuest,
+        token: effectiveToken ?? undefined,
         signedInAt: nextSession.signedInAt,
       };
       const prevUserId = sessionRef.current?.id;
@@ -505,37 +640,106 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
         if (data.unchanged) return;
 
+        const missingBriefs: Brief[] = [];
+        const missingOrders: MarketplaceOrder[] = [];
+        const missingThreads: ConversationThread[] = [];
+
         if (Array.isArray(data.briefs)) {
-          const incomingIds = new Set(data.briefs.map((b) => b.id));
-          const missingOwned = briefsRef.current.filter(
-            (b) =>
-              b.ownerId === targetUserId &&
-              !b.isDemo &&
-              !deletedBriefIdsRef.current.has(b.id) &&
-              !incomingIds.has(b.id)
+          const { merged, missingForServer } = mergeClientBriefs(
+            data.briefs,
+            briefsRef.current,
+            targetUserId,
+            deletedBriefIdsRef.current
           );
-          const mergedBriefs =
-            missingOwned.length > 0
-              ? [...missingOwned, ...data.briefs]
-              : data.briefs;
-          applyBriefsIfChanged(mergedBriefs, targetUserId);
-          // Silently re-hydrate any local-owned brief missing on a cold serverless instance
-          for (const b of missingOwned) {
-            const key = `${b.id}:${b.updatedAt}`;
-            if (hydratedBriefsRef.current.has(key)) continue;
-            hydratedBriefsRef.current.add(key);
-            void fetch(`/api/briefs/${encodeURIComponent(b.id)}`, {
-              method: "PUT",
-              headers: authHeaders({ "Content-Type": "application/json" }),
-              body: JSON.stringify(b),
-            }).catch(() => {});
-          }
+          missingBriefs.push(...missingForServer);
+          applyBriefsIfChanged(merged, targetUserId);
         }
         if (Array.isArray(data.orders)) {
-          applyOrdersIfChanged(data.orders, targetUserId);
+          const { merged, missingForServer } = mergeClientOrders(
+            data.orders,
+            ordersRef.current,
+            targetUserId
+          );
+          missingOrders.push(...missingForServer);
+          applyOrdersIfChanged(merged, targetUserId);
         }
         if (Array.isArray(data.threads)) {
-          applyThreadsIfChanged(data.threads, targetUserId);
+          const { merged, missingForServer } = mergeClientThreads(
+            data.threads,
+            threadsRef.current,
+            targetUserId
+          );
+          missingThreads.push(...missingForServer);
+          applyThreadsIfChanged(merged, targetUserId);
+        }
+
+        // Silently re-hydrate any local briefs, orders, or threads missing on a cold serverless Lambda
+        if (
+          missingBriefs.length > 0 ||
+          missingOrders.length > 0 ||
+          missingThreads.length > 0
+        ) {
+          const hydrateFp = `${briefsFingerprint(missingBriefs)}#${ordersFingerprint(
+            missingOrders
+          )}#${threadsFingerprint(missingThreads)}`;
+          if (hydrateFp !== lastHydrateFpRef.current) {
+            lastHydrateFpRef.current = hydrateFp;
+            void fetch("/api/sync", {
+              method: "POST",
+              headers: authHeaders({ "Content-Type": "application/json" }),
+              body: JSON.stringify({
+                briefs: missingBriefs,
+                orders: missingOrders,
+                threads: missingThreads,
+              }),
+            })
+              .then(async (r) => {
+                if (!r.ok) return;
+                const hydrated = (await r.json()) as {
+                  rev?: number;
+                  briefs?: Brief[];
+                  orders?: MarketplaceOrder[];
+                  threads?: ConversationThread[];
+                };
+                if (
+                  sessionRef.current?.id !== targetUserId ||
+                  pendingMutationsRef.current > 0
+                ) {
+                  return;
+                }
+                if (typeof hydrated.rev === "number") {
+                  lastRevRef.current = hydrated.rev;
+                }
+                if (Array.isArray(hydrated.briefs)) {
+                  const res = mergeClientBriefs(
+                    hydrated.briefs,
+                    briefsRef.current,
+                    targetUserId,
+                    deletedBriefIdsRef.current
+                  );
+                  applyBriefsIfChanged(res.merged, targetUserId);
+                }
+                if (Array.isArray(hydrated.orders)) {
+                  const res = mergeClientOrders(
+                    hydrated.orders,
+                    ordersRef.current,
+                    targetUserId
+                  );
+                  applyOrdersIfChanged(res.merged, targetUserId);
+                }
+                if (Array.isArray(hydrated.threads)) {
+                  const res = mergeClientThreads(
+                    hydrated.threads,
+                    threadsRef.current,
+                    targetUserId
+                  );
+                  applyThreadsIfChanged(res.merged, targetUserId);
+                }
+              })
+              .catch(() => {
+                lastHydrateFpRef.current = "";
+              });
+          }
         }
       } catch {
         // Silent transient network failure
@@ -580,10 +784,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setSettingsState(initialSettings);
 
       if (storedAuth?.session && storedAuth.token) {
-        sessionRef.current = storedAuth.session;
+        const hydratedSession: UserSession = {
+          ...storedAuth.session,
+          token: storedAuth.token,
+        };
+        sessionRef.current = hydratedSession;
         tokenRef.current = storedAuth.token;
-        setSessionState(storedAuth.session);
-        loadUserCache(storedAuth.session.id);
+        setSessionState(hydratedSession);
+        loadUserCache(hydratedSession.id);
       }
       // Mark authReady immediately so returning users never wait on network or flicker
       setAuthReady(true);
@@ -1148,11 +1356,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     ): Promise<MarketplaceOrder | null> => {
       markMutationStart();
+      const orderSnapshot = ordersRef.current.find((o) => o.id === orderId);
+      const briefSnapshot = orderSnapshot?.briefId
+        ? briefsRef.current.find((b) => b.id === orderSnapshot.briefId)
+        : undefined;
       try {
         const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}`, {
           method: "PATCH",
           headers: authHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({ action, ...patch }),
+          body: JSON.stringify({
+            action,
+            ...patch,
+            orderSnapshot,
+            briefSnapshot,
+          }),
         });
         const data = (await res.json()) as {
           order?: MarketplaceOrder;
@@ -1166,8 +1383,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           return null;
         }
         if (typeof data.rev === "number") lastRevRef.current = data.rev;
+        const existsLocally = ordersRef.current.some(
+          (o) => o.id === data.order!.id
+        );
         applyOrdersIfChanged(
-          ordersRef.current.map((o) => (o.id === data.order!.id ? data.order! : o))
+          existsLocally
+            ? ordersRef.current.map((o) =>
+                o.id === data.order!.id ? data.order! : o
+              )
+            : [data.order!, ...ordersRef.current]
         );
         if (Array.isArray(data.threads)) {
           applyThreadsIfChanged(data.threads);
@@ -1351,6 +1575,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               ...input,
               clientMessageId,
               text: fallbackText,
+              fullThreadSnapshot: existingThread,
             }),
           }
         );
@@ -1405,13 +1630,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       action: "accept" | "decline"
     ): Promise<{ thread: ConversationThread; order?: MarketplaceOrder } | null> => {
       markMutationStart();
+      const fullThreadSnapshot = threadsRef.current.find(
+        (t) => t.id === threadId
+      );
       try {
         const res = await fetch(
           `/api/threads/${encodeURIComponent(threadId)}/accept-offer`,
           {
             method: "POST",
             headers: authHeaders({ "Content-Type": "application/json" }),
-            body: JSON.stringify({ messageId, action }),
+            body: JSON.stringify({ messageId, action, fullThreadSnapshot }),
           }
         );
         const data = (await res.json()) as {
@@ -1479,7 +1707,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           {
             method: "POST",
             headers: authHeaders(extra),
-            body: JSON.stringify({}),
+            body: JSON.stringify({ fullThreadSnapshot: current }),
           }
         );
         if (!res.ok) return null;

@@ -709,6 +709,119 @@ export const ChatAttachmentSchema = z.object({
   mimeType: z.string().max(120).optional(),
 });
 
+export const OrderDeliverySchema = z.object({
+  id: z.string().min(1).max(120),
+  note: z.string().max(2000),
+  attachments: z.array(ChatAttachmentSchema).max(10),
+  submittedAt: z.string(),
+});
+
+export const MarketplaceOrderSchema = z.object({
+  id: z.string().min(1),
+  code: z.string().min(1),
+  serviceId: z.string().min(1),
+  title: z.string().min(1).max(160),
+  sellerName: z.string(),
+  sellerAvatar: z.string(),
+  clientName: z.string().optional(),
+  clientAvatar: z.string().optional(),
+  giverId: z.string().optional(),
+  doerId: z.string().optional(),
+  image: z.string(),
+  tierLabel: z.string(),
+  status: z.enum(ORDER_STATUSES),
+  statusLabel: z.string(),
+  dueLabel: z.string(),
+  price: z.number(),
+  revisionsLeft: z.string(),
+  proposalNote: z.string().optional(),
+  briefId: z.string().optional(),
+  briefTitle: z.string().optional(),
+  briefGoals: z.string().optional(),
+  attachments: z.array(z.string()).optional(),
+  milestones: z.array(OrderMilestoneSchema).optional(),
+  deliveries: z.array(OrderDeliverySchema).optional(),
+  revisionNote: z.string().optional(),
+  isDemo: z.boolean().optional(),
+  createdAt: z.string().optional(),
+});
+
+export const ChatOfferSchema = z.object({
+  id: z.string().min(1),
+  title: z.string().min(1).max(160),
+  price: z.number(),
+  deliveryDays: z.number(),
+  note: z.string().optional(),
+  status: z.enum(["pending", "accepted", "declined"]).optional(),
+  accepted: z.boolean().optional(),
+  orderId: z.string().optional(),
+  briefId: z.string().optional(),
+});
+
+export const ChatLinkedBriefSchema = z.object({
+  id: z.string().min(1),
+  title: z.string().min(1).max(160),
+  openCount: z.number().int().min(0),
+});
+
+export const ChatDeliveryCardSchema = z.object({
+  id: z.string().min(1),
+  orderId: z.string().min(1),
+  orderCode: z.string().min(1),
+  note: z.string().max(2000),
+  attachments: z.array(ChatAttachmentSchema).max(10),
+});
+
+export const ChatQuestionsCardSchema = z.object({
+  briefId: z.string().min(1),
+  briefTitle: z.string().min(1).max(160),
+  openCount: z.number().int().min(0),
+  questions: z.array(z.string().max(120)).max(20),
+});
+
+export const ChatMessageSchema = z.object({
+  id: z.string().min(1),
+  sender: z.enum(["me", "them"]),
+  senderId: z.string().optional(),
+  senderRole: UserRoleSchema.optional(),
+  senderName: z.string().optional(),
+  text: z.string(),
+  time: z.string(),
+  attachment: ChatAttachmentSchema.optional(),
+  offer: ChatOfferSchema.optional(),
+  linkedBrief: ChatLinkedBriefSchema.optional(),
+  delivery: ChatDeliveryCardSchema.optional(),
+  questionsCard: ChatQuestionsCardSchema.optional(),
+});
+
+export const ConversationThreadSchema = z.object({
+  id: z.string().min(1),
+  name: z.string(),
+  avatar: z.string(),
+  clientName: z.string().optional(),
+  clientAvatar: z.string().optional(),
+  giverId: z.string().optional(),
+  doerId: z.string().optional(),
+  participantIds: z.array(z.string()).optional(),
+  statusText: z.string(),
+  lastTimestamp: z.string(),
+  preview: z.string(),
+  unread: z.boolean(),
+  unreadBy: z.enum(["giver", "doer", "both"]).nullable().optional(),
+  isSpecialist: z.boolean().optional(),
+  isDemo: z.boolean().optional(),
+  orderId: z.string().optional(),
+  serviceId: z.string().optional(),
+  briefId: z.string().optional(),
+  messages: z.array(ChatMessageSchema).max(500),
+});
+
+export const SyncHydrateRequestSchema = z.object({
+  briefs: z.array(BriefSchema).max(100).optional(),
+  orders: z.array(MarketplaceOrderSchema).max(100).optional(),
+  threads: z.array(ConversationThreadSchema).max(100).optional(),
+});
+
 export const CreateOrderRequestSchema = z.object({
   mode: z.enum(["checkout", "start_now", "send_proposal"]).optional(),
   serviceId: z.string().min(1).optional(),
@@ -745,6 +858,8 @@ export const UpdateOrderRequestSchema = z.object({
   title: z.string().trim().min(2).max(160).optional(),
   briefGoals: z.string().max(4000).optional(),
   deliveryAttachments: z.array(ChatAttachmentSchema).max(10).optional(),
+  orderSnapshot: MarketplaceOrderSchema.optional(),
+  briefSnapshot: BriefSchema.optional(),
 });
 
 export const ThreadSnapshotSchema = z.object({
@@ -811,6 +926,7 @@ export const AppendMessageRequestSchema = z.object({
     })
     .optional(),
   threadSnapshot: ThreadSnapshotSchema.optional(),
+  fullThreadSnapshot: ConversationThreadSchema.optional(),
 });
 
 export const AcceptOfferRequestSchema = z.object({
@@ -818,11 +934,13 @@ export const AcceptOfferRequestSchema = z.object({
   action: z.enum(["accept", "decline"]).optional(),
   responderRole: UserRoleSchema.optional(),
   threadSnapshot: ThreadSnapshotSchema.optional(),
+  fullThreadSnapshot: ConversationThreadSchema.optional(),
 });
 
 export const ReplyThreadRequestSchema = z.object({
   senderRole: UserRoleSchema.optional(),
   threadSnapshot: ThreadSnapshotSchema.optional(),
+  fullThreadSnapshot: ConversationThreadSchema.optional(),
 });
 
 export const ShareCreateRequestSchema = z.object({
