@@ -7,6 +7,7 @@
   --surface: #ffffff;
   --surface-2: #f9f9fb;
   --surface-inset: #f0f0f3;
+  --surface-elevated: #f0f0f3;
   --label: #1d1d1f;
   --label-2: #6e6e73;
   --label-3: #8e8e93;
@@ -60,6 +61,7 @@
   --surface: #1c1c1e;
   --surface-2: #242426;
   --surface-inset: #2c2c2e;
+  --surface-elevated: #2c2c2e;
   --label: #f5f5f7;
   --label-2: #a1a1a6;
   --label-3: #8e8e93;
@@ -110,6 +112,7 @@
     --surface: #1c1c1e;
     --surface-2: #242426;
     --surface-inset: #2c2c2e;
+  --surface-elevated: #2c2c2e;
     --label: #f5f5f7;
     --label-2: #a1a1a6;
     --label-3: #8e8e93;

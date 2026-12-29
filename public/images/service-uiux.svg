@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500" width="800" height="500">
+  <defs>
+    <linearGradient id="bg-uiux" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#EEF4FF"/>
+      <stop offset="55%" stop-color="#F6F8FC"/>
+      <stop offset="100%" stop-color="#E8F0FF"/>
+    </linearGradient>
+    <linearGradient id="blue-uiux" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0071E3"/>
+      <stop offset="100%" stop-color="#3898FF"/>
+    </linearGradient>
+    <filter id="sh-uiux" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="14" stdDeviation="20" flood-color="#1D1D1F" flood-opacity="0.09"/>
+    </filter>
+  </defs>
+  <rect width="800" height="500" fill="url(#bg-uiux)"/>
+  <circle cx="660" cy="110" r="160" fill="#0071E3" opacity="0.06"/>
+  <circle cx="140" cy="430" r="180" fill="#5E5CE6" opacity="0.05"/>
+
+  <!-- Desktop SaaS Frame -->
+  <g filter="url(#sh-uiux)">
+    <rect x="88" y="88" width="440" height="320" rx="22" fill="#FFFFFF" stroke="#E5E5EA" stroke-width="1.5"/>
+    <rect x="88" y="88" width="440" height="44" rx="22" fill="#FAFAFC"/>
+    <rect x="88" y="114" width="440" height="18" fill="#FAFAFC"/>
+    <line x1="88" y1="132" x2="528" y2="132" stroke="#ECECF0" stroke-width="1.5"/>
+    <circle cx="114" cy="110" r="5" fill="#FF5F57"/>
+    <circle cx="132" cy="110" r="5" fill="#FEBC2E"/>
+    <circle cx="150" cy="110" r="5" fill="#28C840"/>
+    <!-- Left sidebar pills -->
+    <rect x="112" y="154" width="84" height="12" rx="6" fill="#0071E3" opacity="0.16"/>
+    <rect x="112" y="178" width="68" height="10" rx="5" fill="#E5E5EA"/>
+    <rect x="112" y="198" width="76" height="10" rx="5" fill="#E5E5EA"/>
+    <rect x="112" y="218" width="60" height="10" rx="5" fill="#E5E5EA"/>
+    <!-- Design Tokens Row -->
+    <circle cx="238" cy="166" r="15" fill="url(#blue-uiux)"/>
+    <circle cx="278" cy="166" r="15" fill="#34C759"/>
+    <circle cx="318" cy="166" r="15" fill="#FF9F0A"/>
+    <circle cx="358" cy="166" r="15" fill="#1D1D1F"/>
+    <circle cx="398" cy="166" r="15" fill="#E5E5EA"/>
+    <!-- Component Cards -->
+    <rect x="222" y="200" width="276" height="72" rx="14" fill="#F5F7FA" stroke="#E8EBEF" stroke-width="1"/>
+    <rect x="240" y="218" width="110" height="12" rx="6" fill="#1D1D1F" opacity="0.82"/>
+    <rect x="240" y="238" width="160" height="8" rx="4" fill="#8E8E93" opacity="0.45"/>
+    <rect x="424" y="220" width="58" height="32" rx="16" fill="url(#blue-uiux)"/>
+    <!-- Bottom Metrics -->
+    <rect x="222" y="288" width="130" height="92" rx="14" fill="#FFFFFF" stroke="#E5E5EA" stroke-width="1"/>
+    <rect x="238" y="308" width="52" height="8" rx="4" fill="#8E8E93" opacity="0.45"/>
+    <rect x="238" y="328" width="84" height="20" rx="6" fill="#1D1D1F" opacity="0.88"/>
+    <rect x="238" y="358" width="96" height="6" rx="3" fill="#34C759" opacity="0.65"/>
+
+    <rect x="368" y="288" width="130" height="92" rx="14" fill="#FFFFFF" stroke="#E5E5EA" stroke-width="1"/>
+    <rect x="384" y="308" width="60" height="8" rx="4" fill="#8E8E93" opacity="0.45"/>
+    <rect x="384" y="346" width="18" height="20" rx="4" fill="#0071E3" opacity="0.35"/>
+    <rect x="410" y="336" width="18" height="30" rx="4" fill="#0071E3" opacity="0.58"/>
+    <rect x="436" y="326" width="18" height="40" rx="4" fill="#0071E3" opacity="0.8"/>
+    <rect x="462" y="318" width="18" height="48" rx="4" fill="url(#blue-uiux)"/>
+  </g>
+
+  <!-- Floating iOS Phone Frame -->
+  <g filter="url(#sh-uiux)">
+    <rect x="486" y="132" width="212" height="308" rx="32" fill="#1D1D1F"/>
+    <rect x="496" y="142" width="192" height="288" rx="24" fill="#FFFFFF"/>
+    <rect x="558" y="150" width="68" height="16" rx="8" fill="#1D1D1F"/>
+    <rect x="516" y="186" width="102" height="14" rx="7" fill="#1D1D1F" opacity="0.88"/>
+    <rect x="516" y="208" width="142" height="8" rx="4" fill="#8E8E93" opacity="0.45"/>
+    <rect x="516" y="232" width="152" height="92" rx="16" fill="url(#blue-uiux)"/>
+    <rect x="534" y="252" width="64" height="10" rx="5" fill="#FFFFFF" opacity="0.85"/>
+    <rect x="534" y="272" width="104" height="18" rx="6" fill="#FFFFFF"/>
+    <rect x="534" y="300" width="48" height="8" rx="4" fill="#FFFFFF" opacity="0.6"/>
+    <!-- Toggle rows -->
+    <rect x="516" y="340" width="152" height="32" rx="10" fill="#F5F5F7"/>
+    <rect x="528" y="352" width="76" height="8" rx="4" fill="#1D1D1F" opacity="0.6"/>
+    <rect x="628" y="348" width="28" height="16" rx="8" fill="#34C759"/>
+    <circle cx="648" cy="356" r="6" fill="#FFFFFF"/>
+    <rect x="516" y="382" width="152" height="32" rx="16" fill="#1D1D1F"/>
+    <rect x="556" y="394" width="72" height="8" rx="4" fill="#FFFFFF" opacity="0.9"/>
+  </g>
+</svg>

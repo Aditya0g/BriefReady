@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   AlertTriangle,
   ArrowRight,
@@ -16,13 +16,22 @@ import { Button } from "@/components/ui/Button";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { useApp } from "@/components/AppProvider";
 import { decodeShareHash } from "@/lib/shareLink";
-import { loadBriefById, saveBrief } from "@/lib/storage";
+import { loadBriefById } from "@/lib/storage";
 import { reconcileConflicts } from "@/lib/meaningCheck";
-import { countBlockingOpen, formatBlockingLabel, type Brief, type SharePayload } from "@/lib/types";
+import {
+  countBlockingOpen,
+  formatBlockingLabel,
+  type Brief,
+  type SharePayload,
+} from "@/lib/types";
 
 export default function SharedClient() {
   const router = useRouter();
-  const { session, setRole, continueAsGuest, showToast } = useApp();
+  const searchParams = useSearchParams();
+  const { session, setRole, continueAsGuest, showToast, briefs, syncBrief } =
+    useApp();
+
+  const code = searchParams.get("code");
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -30,44 +39,82 @@ export default function SharedClient() {
   const [existingBrief, setExistingBrief] = useState<Brief | null>(null);
 
   useEffect(() => {
-    const hash = window.location.hash;
-    decodeShareHash(hash)
-      .then((res) => {
-        if (!res.ok) {
-          setError(res.error);
-        } else {
-          setPayload(res.payload);
-          setExistingBrief(loadBriefById(res.payload.brief.id));
+    let cancelled = false;
+
+    const load = async () => {
+      if (code) {
+        try {
+          const res = await fetch(`/api/share/${encodeURIComponent(code)}`);
+          if (!res.ok) {
+            if (!cancelled) setError("Share link not found.");
+            return;
+          }
+          const data = (await res.json()) as { payload?: SharePayload };
+          if (!data.payload) {
+            if (!cancelled) setError("Invalid share link.");
+            return;
+          }
+          if (!cancelled) {
+            setPayload(data.payload);
+            const existing =
+              briefs.find((b) => b.id === data.payload!.brief.id) ??
+              loadBriefById(data.payload.brief.id);
+            setExistingBrief(existing);
+          }
+        } catch {
+          if (!cancelled) setError("Could not load share link.");
+        } finally {
+          if (!cancelled) setLoading(false);
         }
-      })
-      .finally(() => setLoading(false));
-  }, []);
+        return;
+      }
+
+      const hash = window.location.hash;
+      const res = await decodeShareHash(hash);
+      if (cancelled) return;
+      if (!res.ok) {
+        setError(res.error);
+      } else {
+        setPayload(res.payload);
+        const existing =
+          briefs.find((b) => b.id === res.payload.brief.id) ??
+          loadBriefById(res.payload.brief.id);
+        setExistingBrief(existing);
+      }
+      setLoading(false);
+    };
+
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [code, briefs]);
 
   if (loading) {
     return (
       <div className="flex-1 flex items-center justify-center p-12 text-[var(--label-2)]">
         <Loader2 className="w-4 h-4 animate-spin mr-2" aria-hidden="true" />
-        <span>Reading shared brief…</span>
+        <span>Loading…</span>
       </div>
     );
   }
 
   if (error || !payload) {
     return (
-      <div className="max-w-[540px] mx-auto px-4 py-20 text-center space-y-4">
+      <div className="max-w-[500px] mx-auto px-4 py-20 text-center space-y-4">
         <ShieldAlert
-          className="w-10 h-10 mx-auto text-[var(--status-review-fg)]"
+          className="w-9 h-9 mx-auto text-[var(--status-review-fg)]"
           aria-hidden="true"
         />
         <h1 className="text-[24px] font-semibold text-[var(--label)]">
-          Couldn’t open share link
+          Invalid share link
         </h1>
-        <p className="text-[15px] text-[var(--label-2)]">
-          {error ?? "This link appears to be invalid."}
+        <p className="text-[14px] text-[var(--label-2)]">
+          {error ?? "Link could not be opened."}
         </p>
         <div className="pt-2">
           <Link href="/">
-            <Button variant="primary">Back to BriefReady</Button>
+            <Button variant="primary">Home</Button>
           </Link>
         </div>
       </div>
@@ -76,9 +123,7 @@ export default function SharedClient() {
 
   const { kind, brief } = payload;
   const openCount = countBlockingOpen(brief.items);
-
-  const recommendedRole =
-    kind === "questions" ? "giver" : "doer";
+  const recommendedRole = kind === "questions" ? "giver" : "doer";
 
   const handleImport = () => {
     if (!session) {
@@ -88,7 +133,6 @@ export default function SharedClient() {
     }
 
     if (kind === "answers" && existingBrief) {
-      // Merge incoming answers without overwriting human-edited items unless they were open
       const incomingByDim = new Map(
         brief.items.map((i) => [i.dimension.toLowerCase(), i])
       );
@@ -116,13 +160,15 @@ export default function SharedClient() {
         existingBrief.replies.map((r) => r.text).join("\n"),
         existingBrief.conflicts
       );
-      saveBrief({
+      syncBrief({
         ...existingBrief,
         items: mergedItems,
         conflicts,
-        handoffStage: countBlockingOpen(mergedItems) === 0 ? "aligned" : "answers_sent",
+        handoffStage:
+          countBlockingOpen(mergedItems) === 0 ? "aligned" : "answers_sent",
+        updatedAt: new Date().toISOString(),
       });
-      showToast("Merged answers into your brief", "success");
+      showToast("Merged", "success");
       router.push(`/workspace/${existingBrief.id}`);
       return;
     }
@@ -135,41 +181,31 @@ export default function SharedClient() {
           : kind === "questions"
           ? "questions_sent"
           : "answers_sent",
+      updatedAt: new Date().toISOString(),
     };
-    saveBrief(toSave);
-    showToast(
-      kind === "questions"
-        ? "Opened questions to answer"
-        : kind === "answers"
-        ? "Imported brief with answers"
-        : "Imported project request",
-      "success"
-    );
+    syncBrief(toSave);
+    showToast("Imported", "success");
     router.push(`/workspace/${toSave.id}`);
   };
 
   const heading =
     kind === "request"
-      ? "Incoming Project Request"
+      ? "Project Request"
       : kind === "questions"
-      ? "Questions Ready for Your Answers"
-      : "Answers Returned for Your Brief";
+      ? "Open Questions"
+      : "Answers Returned";
 
   const actionLabel =
     kind === "request"
-      ? session
-        ? "Import to Incoming Briefs"
-        : "Continue as Guest & Import"
+      ? "Import Request"
       : kind === "questions"
-      ? session
-        ? "Open & Answer Questions"
-        : "Continue as Guest & Answer"
+      ? "Answer Questions"
       : existingBrief
-      ? "Merge Answers into Brief"
-      : "Import Updated Brief";
+      ? "Merge Answers"
+      : "Import Brief";
 
   return (
-    <div className="max-w-[780px] mx-auto w-full px-4 sm:px-6 py-10 sm:py-14 space-y-6">
+    <div className="max-w-[780px] mx-auto w-full px-4 sm:px-6 py-10 sm:py-14">
       <div className="surface-card rounded-[24px] p-6 sm:p-8 space-y-5">
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[12px] font-semibold bg-[var(--accent-soft)] text-[var(--accent)]">
@@ -185,11 +221,11 @@ export default function SharedClient() {
           </span>
         </div>
 
-        <div>
+        <div className="space-y-1.5">
           <h1 className="text-[28px] sm:text-[32px] font-semibold tracking-[-0.025em] text-[var(--label)]">
             {brief.title}
           </h1>
-          <p className="mt-2 text-[14px] text-[var(--label-2)] inline-flex items-center gap-2">
+          <p className="text-[13.5px] text-[var(--label-2)] inline-flex items-center gap-1.5">
             {openCount === 0 ? (
               <CheckCircle2
                 className="w-4 h-4 text-[var(--status-confirmed-fg)]"
@@ -207,41 +243,31 @@ export default function SharedClient() {
 
         <div className="rounded-[16px] p-4 bg-[var(--surface-2)] border border-[var(--separator)]">
           <p className="text-[12px] font-semibold uppercase tracking-[0.05em] text-[var(--label-3)] mb-2">
-            Original Message
+            Source Message
           </p>
           <p className="text-[15px] leading-relaxed text-[var(--label)] whitespace-pre-wrap break-words">
             {brief.sourceMessage}
           </p>
         </div>
 
-        <div className="space-y-2">
-          <p className="text-[12px] font-semibold uppercase tracking-[0.05em] text-[var(--label-3)]">
-            Included Fields ({brief.items.length})
-          </p>
-          <ul className="divide-y divide-[var(--separator)] rounded-[14px] border border-[var(--separator)] bg-[var(--surface)] overflow-hidden">
-            {brief.items.slice(0, 8).map((item) => (
-              <li
-                key={item.id}
-                className="px-4 py-3 flex items-center justify-between gap-3 text-[14px]"
-              >
-                <div className="min-w-0">
-                  <p className="font-semibold text-[var(--label)]">
-                    {item.dimension}
-                  </p>
-                  <p className="text-[13px] text-[var(--label-2)] truncate">
-                    {item.value}
-                  </p>
-                </div>
-                <StatusBadge status={item.status} />
-              </li>
-            ))}
-          </ul>
-          {brief.items.length > 8 && (
-            <p className="text-[12px] text-[var(--label-3)]">
-              +{brief.items.length - 8} more fields inside workspace
-            </p>
-          )}
-        </div>
+        <ul className="divide-y divide-[var(--separator)] rounded-[14px] border border-[var(--separator)] bg-[var(--surface)] overflow-hidden">
+          {brief.items.slice(0, 8).map((item) => (
+            <li
+              key={item.id}
+              className="px-4 py-3 flex items-center justify-between gap-3 text-[14px]"
+            >
+              <div className="min-w-0">
+                <p className="font-semibold text-[var(--label)]">
+                  {item.dimension}
+                </p>
+                <p className="text-[13px] text-[var(--label-2)] truncate">
+                  {item.value}
+                </p>
+              </div>
+              <StatusBadge status={item.status} />
+            </li>
+          ))}
+        </ul>
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[var(--separator)]">
           <Link

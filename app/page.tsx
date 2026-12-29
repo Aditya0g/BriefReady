@@ -5,12 +5,9 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   ArrowRight,
-  CheckCircle2,
   ClipboardEdit,
-  Quote,
+  Compass,
   Send,
-  ShieldCheck,
-  SlidersHorizontal,
   Wrench,
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
@@ -31,24 +28,12 @@ export default function LandingPage() {
   return (
     <div className="flex-1 flex flex-col">
       {/* Hero */}
-      <section className="px-4 sm:px-6 pt-14 sm:pt-22 pb-16 text-center max-w-[1040px] mx-auto w-full">
-        <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[var(--surface)] border border-[var(--separator)] text-[13px] font-medium text-[var(--label-2)] mb-6">
-          <ShieldCheck
-            className="w-4 h-4 text-[var(--accent)]"
-            aria-hidden="true"
-          />
-          <span>Two-stage quote verification · English &amp; Hinglish</span>
-        </div>
-
-        <h1 className="text-[36px] sm:text-[52px] font-semibold leading-[1.08] tracking-[-0.03em] text-[var(--label)] max-w-[780px] mx-auto">
-          Turn a vague client message into a clear brief, without guessing.
+      <section className="px-4 sm:px-6 pt-14 sm:pt-20 pb-14 text-center max-w-[1040px] mx-auto w-full">
+        <h1 className="text-[36px] sm:text-[54px] font-semibold leading-[1.06] tracking-[-0.035em] text-[var(--label)] max-w-[760px] mx-auto">
+          Clear briefs. No guessing.
         </h1>
 
-        <p className="mt-5 text-[17px] sm:text-[19px] leading-[1.5] text-[var(--label-2)] max-w-[620px] mx-auto">
-          Built for both sides of a project. Every confirmed detail is backed by an exact quote, and anything unstated stays honestly marked “To be confirmed”.
-        </p>
-
-        <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+        <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
           <Button
             variant="primary"
             size="lg"
@@ -57,157 +42,88 @@ export default function LandingPage() {
             <span>{session ? "Open Workspace" : "Try Workspace"}</span>
             <ArrowRight className="w-4 h-4" aria-hidden="true" />
           </Button>
-          {authReady && session ? (
-            <Link
-              href="/dashboard"
-              className="inline-flex items-center justify-center min-h-[48px] px-6 rounded-full text-[16px] font-medium text-[var(--accent)] hover:bg-[var(--accent-soft)] transition-hig focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-            >
-              Open Dashboard
-            </Link>
-          ) : (
+          <Link
+            href="/explore"
+            className="inline-flex items-center justify-center gap-1.5 min-h-[48px] px-6 rounded-full text-[15.5px] font-medium text-[var(--label)] bg-[var(--surface)] border border-[var(--separator-strong)] hover:bg-[var(--surface-2)] transition-hig focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+          >
+            <Compass className="w-4 h-4 text-[var(--accent)]" aria-hidden="true" />
+            <span>Browse Talent</span>
+          </Link>
+          {!authReady || !session ? (
             <Link
               href="/signin"
-              className="inline-flex items-center justify-center min-h-[48px] px-6 rounded-full text-[16px] font-medium text-[var(--accent)] hover:bg-[var(--accent-soft)] transition-hig focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+              className="inline-flex items-center justify-center min-h-[48px] px-5 rounded-full text-[15.5px] font-medium text-[var(--accent)] hover:bg-[var(--accent-soft)] transition-hig focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
             >
               Sign In
             </Link>
-          )}
+          ) : null}
         </div>
 
-        <div className="mt-14">
+        <div className="mt-12">
           <HeroPreviewCard />
         </div>
       </section>
 
-      {/* Two-Role Hand-Off Showcase */}
-      <section
-        aria-label="For Task Givers and Task Doers"
-        className="px-4 sm:px-6 py-16 border-t border-[var(--separator)]"
-      >
-        <div className="max-w-[1040px] mx-auto space-y-8">
-          <div className="text-center max-w-[600px] mx-auto">
-            <h2 className="text-[28px] sm:text-[34px] font-semibold tracking-[-0.025em] text-[var(--label)]">
-              Two clear views. One shared brief.
-            </h2>
-            <p className="mt-2 text-[15px] text-[var(--label-2)]">
-              Choose your role at sign-in and hand briefs back and forth with private share links — no account required for the other person.
-            </p>
-          </div>
-
-          <div className="grid md:grid-cols-2 gap-5">
-            <div className="surface-card rounded-[22px] p-6 sm:p-7 flex flex-col justify-between gap-5">
-              <div className="space-y-3">
-                <div className="w-11 h-11 rounded-[13px] bg-[var(--accent-soft)] text-[var(--accent)] inline-flex items-center justify-center">
-                  <ClipboardEdit className="w-5 h-5" aria-hidden="true" />
-                </div>
-                <h3 className="text-[20px] font-semibold tracking-[-0.015em] text-[var(--label)]">
-                  I give tasks
-                </h3>
-                <p className="text-[14px] leading-relaxed text-[var(--label-2)]">
-                  Client, manager, or founder. Draft a guided request that flags missing details before you send it — then answer follow-up questions in one clean form.
-                </p>
+      {/* Two Plain Role Cards */}
+      <section className="px-4 sm:px-6 pb-16 max-w-[1040px] mx-auto w-full">
+        <div className="grid md:grid-cols-2 gap-4">
+          <button
+            type="button"
+            onClick={() => handleStartAs("giver")}
+            className="text-left surface-card rounded-[20px] p-6 flex items-center justify-between gap-4 hover:border-[var(--accent)]/50 transition-hig cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+          >
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="w-11 h-11 rounded-[12px] bg-[var(--accent-soft)] text-[var(--accent)] inline-flex items-center justify-center shrink-0">
+                <ClipboardEdit className="w-5 h-5" aria-hidden="true" />
               </div>
-              <Button
-                variant="secondary"
-                onClick={() => handleStartAs("giver")}
-                className="self-start"
-              >
-                <Send className="w-4 h-4" aria-hidden="true" />
-                Write a Request
-              </Button>
+              <span className="text-[19px] font-semibold tracking-[-0.015em] text-[var(--label)]">
+                I give tasks
+              </span>
             </div>
+            <span className="inline-flex items-center gap-1.5 text-[13.5px] font-medium text-[var(--accent)] shrink-0">
+              <Send className="w-3.5 h-3.5" aria-hidden="true" />
+              New Request
+            </span>
+          </button>
 
-            <div className="surface-card rounded-[22px] p-6 sm:p-7 flex flex-col justify-between gap-5">
-              <div className="space-y-3">
-                <div className="w-11 h-11 rounded-[13px] bg-[var(--accent-soft)] text-[var(--accent)] inline-flex items-center justify-center">
-                  <Wrench className="w-5 h-5" aria-hidden="true" />
-                </div>
-                <h3 className="text-[20px] font-semibold tracking-[-0.015em] text-[var(--label)]">
-                  I do tasks
-                </h3>
-                <p className="text-[14px] leading-relaxed text-[var(--label-2)]">
-                  Freelancer, agency, or builder. Paste a vague message, verify every claim against verbatim quotes, spot contradictions, and send a single questions link back.
-                </p>
+          <button
+            type="button"
+            onClick={() => handleStartAs("doer")}
+            className="text-left surface-card rounded-[20px] p-6 flex items-center justify-between gap-4 hover:border-[var(--accent)]/50 transition-hig cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+          >
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="w-11 h-11 rounded-[12px] bg-[var(--accent-soft)] text-[var(--accent)] inline-flex items-center justify-center shrink-0">
+                <Wrench className="w-5 h-5" aria-hidden="true" />
               </div>
-              <Button
-                variant="secondary"
-                onClick={() => handleStartAs("doer")}
-                className="self-start"
-              >
-                <ArrowRight className="w-4 h-4" aria-hidden="true" />
-                Open Incoming Briefs
-              </Button>
+              <span className="text-[19px] font-semibold tracking-[-0.015em] text-[var(--label)]">
+                I do tasks
+              </span>
             </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Core Principles */}
-      <section
-        aria-label="How BriefReady protects accuracy"
-        className="px-4 sm:px-6 py-16 border-t border-[var(--separator)]"
-      >
-        <div className="max-w-[1040px] mx-auto grid md:grid-cols-3 gap-5">
-          {[
-            {
-              Icon: Quote,
-              title: "Grounded verbatim quotes",
-              body: "Every quote is checked word-for-word against the original message. Unverified quotes are stripped and flagged for review automatically.",
-            },
-            {
-              Icon: CheckCircle2,
-              title: "Honest open questions",
-              body: "No fake readiness percentages and no invented budgets. Missing fields stay strictly marked “To be confirmed” with example options.",
-            },
-            {
-              Icon: SlidersHorizontal,
-              title: "You stay in control",
-              body: "Edit inline, mark exclusions as Out of Scope, or paste a reply to fill open items while preserving your manual edits.",
-            },
-          ].map(({ Icon, title, body }) => (
-            <div
-              key={title}
-              className="surface-card rounded-[20px] p-6 flex flex-col gap-3"
-            >
-              <div className="w-10 h-10 rounded-[12px] bg-[var(--accent-soft)] text-[var(--accent)] inline-flex items-center justify-center">
-                <Icon className="w-5 h-5" aria-hidden="true" />
-              </div>
-              <h2 className="text-[18px] font-semibold tracking-[-0.015em] text-[var(--label)]">
-                {title}
-              </h2>
-              <p className="text-[14px] leading-relaxed text-[var(--label-2)]">
-                {body}
-              </p>
-            </div>
-          ))}
+            <span className="inline-flex items-center gap-1.5 text-[13.5px] font-medium text-[var(--accent)] shrink-0">
+              Briefs
+              <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+            </span>
+          </button>
         </div>
       </section>
 
       {/* Footer */}
-      <footer className="mt-auto px-4 sm:px-6 py-8 border-t border-[var(--separator)]">
+      <footer className="mt-auto px-4 sm:px-6 py-7 border-t border-[var(--separator)]">
         <div className="max-w-[1040px] mx-auto flex flex-wrap items-center justify-between gap-4 text-[13px] text-[var(--label-3)]">
-          <span>BriefReady · Grounded project briefs for both sides</span>
+          <span>BriefReady</span>
           <div className="flex items-center gap-5">
-            <Link
-              href="/dashboard"
-              className="hover:text-[var(--label)] transition-hig"
-            >
-              Dashboard
+            <Link href="/dashboard" className="hover:text-[var(--label)] transition-hig">
+              Briefs
             </Link>
-            <Link
-              href="/settings"
-              className="hover:text-[var(--label)] transition-hig"
-            >
-              Privacy &amp; Settings
+            <Link href="/explore" className="hover:text-[var(--label)] transition-hig">
+              Talent
             </Link>
-            <a
-              href="https://ai.google.dev/gemini-api/terms"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="hover:text-[var(--label)] transition-hig"
-            >
-              Gemini Data Policy
-            </a>
+            <Link href="/orders" className="hover:text-[var(--label)] transition-hig">
+              Orders
+            </Link>
+            <Link href="/settings" className="hover:text-[var(--label)] transition-hig">
+              Settings
+            </Link>
           </div>
         </div>
       </footer>

@@ -24,7 +24,7 @@ export function ReplyDrawer({
     e.preventDefault();
     const cleaned = text.trim();
     if (cleaned.length < 3) {
-      setError("Please paste the client's reply message.");
+      setError("Paste a reply message first.");
       return;
     }
     setError(null);
@@ -36,27 +36,21 @@ export function ReplyDrawer({
   };
 
   return (
-    <Sheet
-      open={open}
-      onClose={onClose}
-      variant="drawer"
-      title="Update from Client Reply"
-      description="Paste a client follow-up message to fill open “To be confirmed” fields with new verbatim quote proof."
-    >
+    <Sheet open={open} onClose={onClose} variant="drawer" title="Client Reply">
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
           <label
             htmlFor="client-reply-textarea"
             className="block text-[13px] font-semibold text-[var(--label)] mb-1.5"
           >
-            Client Reply Message
+            Reply Message
           </label>
           <Textarea
             id="client-reply-textarea"
             rows={7}
             value={text}
             onChange={(e) => setText(e.target.value)}
-            placeholder='Example: "We need it in 3 weeks and budget is ₹50k. Local customers will use it."'
+            placeholder='"We need it in 3 weeks and budget is ₹50k."'
             disabled={submitting}
           />
           {error && (
@@ -65,10 +59,6 @@ export function ReplyDrawer({
             </p>
           )}
         </div>
-
-        <p className="text-[12px] text-[var(--label-2)] leading-relaxed">
-          Manual edits are never overwritten automatically — conflicting reply text is added as a suggestion instead.
-        </p>
 
         <div className="flex items-center justify-end gap-2 pt-2">
           <Button variant="secondary" onClick={onClose} disabled={submitting}>
@@ -83,7 +73,7 @@ export function ReplyDrawer({
             ) : (
               <>
                 <Reply className="w-4 h-4" aria-hidden="true" />
-                Match &amp; Update Brief
+                Update Brief
               </>
             )}
           </Button>

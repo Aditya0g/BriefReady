@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   ChevronRight,
   ClipboardEdit,
+  Compass,
   Link2,
   Loader2,
   Plus,
@@ -19,16 +20,11 @@ import {
 import { AuthGuard } from "@/components/nav/AuthGuard";
 import { Button } from "@/components/ui/Button";
 import { Input, Textarea } from "@/components/ui/Input";
+import { Select } from "@/components/ui/Select";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { Sheet } from "@/components/ui/Sheet";
+import { MatchTalentDrawer } from "@/components/workspace/MatchTalentDrawer";
 import { useApp } from "@/components/AppProvider";
-import {
-  deleteBrief,
-  loadBriefs,
-  restoreDeletedBrief,
-  restoreSampleBriefs,
-  saveBrief,
-} from "@/lib/storage";
 import {
   CATEGORIES,
   countBlockingOpen,
@@ -41,9 +37,17 @@ type FilterCategory = "All" | Category;
 
 function DashboardContent() {
   const router = useRouter();
-  const { role, settings, showToast } = useApp();
+  const {
+    role,
+    settings,
+    showToast,
+    briefs,
+    syncBrief,
+    removeBrief,
+    restoreBrief,
+    resetEverything,
+  } = useApp();
 
-  const [briefs, setBriefs] = useState<Brief[]>([]);
   const [search, setSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState<FilterCategory>("All");
 
@@ -59,14 +63,11 @@ function DashboardContent() {
   const [importLink, setImportLink] = useState("");
   const [importError, setImportError] = useState<string | null>(null);
 
-  const [pendingDelete, setPendingDelete] = useState<Brief | null>(null);
-
-  useEffect(() => {
-    const id = window.requestAnimationFrame(() => {
-      setBriefs(loadBriefs());
-    });
-    return () => window.cancelAnimationFrame(id);
-  }, []);
+  const [pendingDelete, setPendingDelete] = useState<{
+    brief: Brief;
+    index: number;
+  } | null>(null);
+  const [matchBrief, setMatchBrief] = useState<Brief | null>(null);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -91,7 +92,7 @@ function DashboardContent() {
     e.preventDefault();
     const cleaned = message.trim();
     if (cleaned.length < 3) {
-      setFormError("Paste a client message (at least a few words) to analyze.");
+      setFormError("Paste a message first.");
       return;
     }
 
@@ -139,7 +140,7 @@ function DashboardContent() {
         updatedAt: now,
       };
 
-      saveBrief(brief);
+      syncBrief(brief);
       setSheetOpen(false);
       setMessage("");
       setSelectedCategory("auto");
@@ -150,7 +151,7 @@ function DashboardContent() {
       }
       router.push(`/workspace/${brief.id}`);
     } catch {
-      setFormError("Network error while analyzing. Please try again.");
+      setFormError("Network error. Try again.");
     } finally {
       setAnalyzing(false);
     }
@@ -158,16 +159,14 @@ function DashboardContent() {
 
   const handleConfirmDelete = () => {
     if (!pendingDelete) return;
-    const deleted = pendingDelete;
-    deleteBrief(deleted.id);
-    setBriefs(loadBriefs());
+    const { brief, index } = pendingDelete;
+    removeBrief(brief.id);
     setPendingDelete(null);
-    showToast(`Deleted "${deleted.title}"`, "info", {
+    showToast(`Deleted "${brief.title}"`, "info", {
       label: "Undo",
       onClick: () => {
-        restoreDeletedBrief(deleted);
-        setBriefs(loadBriefs());
-        showToast("Brief restored", "success");
+        restoreBrief(brief, index);
+        showToast("Restored", "success");
       },
     });
   };
@@ -176,42 +175,36 @@ function DashboardContent() {
     e.preventDefault();
     const cleaned = importLink.trim();
     const hashIdx = cleaned.indexOf("#data=");
-    if (hashIdx === -1) {
-      setImportError("Paste the full share link containing #data=...");
+    const codeMatch = cleaned.match(/[?&]code=([a-zA-Z0-9_-]+)/);
+    if (hashIdx >= 0) {
+      setImportError(null);
+      setImportOpen(false);
+      setImportLink("");
+      router.push(`/shared${cleaned.slice(hashIdx)}`);
       return;
     }
-    setImportError(null);
-    setImportOpen(false);
-    setImportLink("");
-    router.push(`/shared${cleaned.slice(hashIdx)}`);
-  };
-
-  const handleRestoreSamples = () => {
-    restoreSampleBriefs();
-    setBriefs(loadBriefs());
-    showToast("Sample briefs restored", "success");
+    if (codeMatch) {
+      setImportError(null);
+      setImportOpen(false);
+      setImportLink("");
+      router.push(`/shared?code=${encodeURIComponent(codeMatch[1])}`);
+      return;
+    }
+    setImportError("Paste a valid BriefReady share link.");
   };
 
   const isGiver = role === "giver";
 
   return (
-    <div className="max-w-[920px] mx-auto w-full px-4 sm:px-6 py-8 sm:py-12 space-y-6">
-      {/* Header */}
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="text-[32px] font-semibold tracking-[-0.025em] text-[var(--label)]">
-            {isGiver ? "My Requests" : "Incoming Briefs"}
+    <div className="max-w-[960px] mx-auto w-full px-4 sm:px-6 py-8 sm:py-10 space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="text-[30px] sm:text-[32px] font-semibold tracking-[-0.025em] text-[var(--label)]">
+            {isGiver ? "Requests" : "Briefs"}
           </h1>
-          <p className="mt-1 text-[14.5px] text-[var(--label-2)]">
-            {formatBlockingLabel(totalOpenQuestions)} across {briefs.length}{" "}
-            {briefs.length === 1
-              ? isGiver
-                ? "request"
-                : "brief"
-              : isGiver
-              ? "requests"
-              : "briefs"}
-          </p>
+          <span className="inline-flex items-center px-2.5 py-1 rounded-full text-[12px] font-medium bg-[var(--surface)] border border-[var(--separator)] text-[var(--label-2)] tabular-nums">
+            {formatBlockingLabel(totalOpenQuestions)}
+          </span>
         </div>
 
         <div className="flex items-center gap-2">
@@ -238,7 +231,7 @@ function DashboardContent() {
 
       {/* Filter toolbar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="relative flex-1 max-w-[320px]">
+        <div className="relative flex-1 max-w-[300px]">
           <Search
             className="w-4 h-4 text-[var(--label-3)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
             aria-hidden="true"
@@ -266,14 +259,14 @@ function DashboardContent() {
         </div>
 
         <div className="sm:hidden">
-          <select
+          <Select
             aria-label="Filter by category"
+            wrapperClassName="w-full"
             value={categoryFilter}
             onChange={(e) =>
               setCategoryFilter(e.target.value as FilterCategory)
             }
-            className="w-full h-[42px] px-3.5 rounded-[10px] bg-[var(--surface)] border border-[var(--separator-strong)] text-[14px] font-medium text-[var(--label)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-            style={{ appearance: "auto", WebkitAppearance: "menulist" }}
+            className="!h-[42px] !rounded-[10px] !text-[14px] font-medium"
           >
             <option value="All">All categories</option>
             {CATEGORIES.map((c) => (
@@ -281,30 +274,25 @@ function DashboardContent() {
                 {c}
               </option>
             ))}
-          </select>
+          </Select>
         </div>
       </div>
 
-      {/* Unified calm inset list (Apple Notes / Linear style) */}
       {filtered.length === 0 ? (
-        <div className="surface-card rounded-[18px] p-12 text-center">
+        <div className="surface-card rounded-[18px] p-12 text-center space-y-3">
           <p className="text-[16px] font-semibold text-[var(--label)]">
-            {briefs.length === 0
-              ? isGiver
-                ? "No requests yet"
-                : "No briefs yet"
-              : "Nothing matches your filter"}
-          </p>
-          <p className="mt-1 text-[14px] text-[var(--label-2)]">
-            {briefs.length === 0
-              ? isGiver
-                ? "Write a guided request to spot missing details before sending."
-                : "Paste a client message or load the 3 sample briefs."
-              : "Try clearing your search or switching categories."}
+            {briefs.length === 0 ? "No briefs" : "No matches"}
           </p>
           {briefs.length === 0 && (
-            <div className="mt-5 flex justify-center gap-2">
-              <Button variant="secondary" size="sm" onClick={handleRestoreSamples}>
+            <div className="flex justify-center">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={async () => {
+                  await resetEverything();
+                  showToast("Samples restored", "success");
+                }}
+              >
                 <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
                 Load Samples
               </Button>
@@ -316,11 +304,12 @@ function DashboardContent() {
           {filtered.map((brief) => {
             const openCount = countBlockingOpen(brief.items);
             const hasConflicts = brief.conflicts.length > 0;
+            const originalIndex = briefs.findIndex((b) => b.id === brief.id);
 
             return (
               <li
                 key={brief.id}
-                className="group flex items-center gap-2 pr-3 hover:bg-[var(--surface-2)] transition-hig"
+                className="group flex items-center gap-1 pr-3 hover:bg-[var(--surface-2)] transition-hig"
               >
                 <Link
                   href={`/workspace/${brief.id}`}
@@ -336,16 +325,13 @@ function DashboardContent() {
                       </span>
                     </div>
                     <p className="mt-0.5 text-[13.5px] text-[var(--label-2)] truncate">
-                      {brief.sourceMessage || "Empty workspace — click to add message"}
+                      {brief.sourceMessage || "Empty"}
                     </p>
                   </div>
 
                   <div className="flex items-center gap-3 shrink-0 text-[12.5px]">
                     {hasConflicts && (
-                      <span
-                        className="inline-flex items-center gap-1 font-medium text-[var(--status-review-fg)]"
-                        title={`${brief.conflicts.length} scope conflict(s)`}
-                      >
+                      <span className="inline-flex items-center gap-1 font-medium text-[var(--status-review-fg)]">
                         <ShieldAlert className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>{brief.conflicts.length}</span>
                       </span>
@@ -375,10 +361,22 @@ function DashboardContent() {
 
                 <button
                   type="button"
-                  onClick={() => setPendingDelete(brief)}
+                  onClick={() => setMatchBrief(brief)}
+                  aria-label={`Match talent for ${brief.title}`}
+                  title="Match Talent"
+                  className="hidden sm:inline-flex min-w-[34px] min-h-[34px] rounded-full items-center justify-center text-[var(--label-3)] hover:text-[var(--accent)] hover:bg-[var(--accent)]/10 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-hig cursor-pointer"
+                >
+                  <Compass className="w-4 h-4" aria-hidden="true" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPendingDelete({ brief, index: originalIndex })
+                  }
                   aria-label={`Delete ${brief.title}`}
                   title="Delete"
-                  className="min-w-[36px] min-h-[36px] rounded-full inline-flex items-center justify-center text-[var(--label-3)] hover:text-[var(--status-review-fg)] hover:bg-[var(--status-review-bg)] sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 transition-hig cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                  className="min-w-[34px] min-h-[34px] rounded-full inline-flex items-center justify-center text-[var(--label-3)] hover:text-[var(--status-review-fg)] hover:bg-[var(--status-review-bg)] sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 transition-hig cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
                 >
                   <Trash2 className="w-4 h-4" aria-hidden="true" />
                 </button>
@@ -395,7 +393,6 @@ function DashboardContent() {
           if (!analyzing) setSheetOpen(false);
         }}
         title="New Brief"
-        description="Paste a client message (English or Hinglish). Missing details stay To be confirmed."
       >
         <form onSubmit={handleAnalyzeNew} className="space-y-4">
           <div>
@@ -405,14 +402,13 @@ function DashboardContent() {
             >
               Category
             </label>
-            <select
+            <Select
               id="new-brief-category"
+              wrapperClassName="w-full"
               value={selectedCategory}
               onChange={(e) =>
                 setSelectedCategory(e.target.value as Category | "auto")
               }
-              className="w-full h-[44px] px-3.5 rounded-[12px] bg-[var(--surface)] border border-[var(--separator-strong)] text-[15px] text-[var(--label)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-              style={{ appearance: "auto", WebkitAppearance: "menulist" }}
             >
               <option value="auto">Auto-detect</option>
               {CATEGORIES.map((c) => (
@@ -420,7 +416,7 @@ function DashboardContent() {
                   {c}
                 </option>
               ))}
-            </select>
+            </Select>
           </div>
 
           <div>
@@ -435,7 +431,7 @@ function DashboardContent() {
               rows={6}
               value={message}
               onChange={(e) => setMessage(e.target.value)}
-              placeholder="Paste WhatsApp, email, or DM text exactly as received…"
+              placeholder="Paste message…"
               disabled={analyzing}
             />
             {formError && (
@@ -444,18 +440,6 @@ function DashboardContent() {
               </p>
             )}
           </div>
-
-          <p className="text-[12px] text-[var(--label-3)] leading-relaxed">
-            Remove passwords and personal details first. With a Gemini key set, text is sent to Google Gemini.{" "}
-            <a
-              href="https://ai.google.dev/gemini-api/terms"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-[var(--label-2)] underline underline-offset-2"
-            >
-              Data policy
-            </a>
-          </p>
 
           <div className="flex items-center justify-end gap-2 pt-1">
             <Button
@@ -472,7 +456,7 @@ function DashboardContent() {
                   Analyzing…
                 </>
               ) : (
-                "Analyze Message"
+                "Analyze"
               )}
             </Button>
           </div>
@@ -483,14 +467,13 @@ function DashboardContent() {
       <Sheet
         open={importOpen}
         onClose={() => setImportOpen(false)}
-        title="Import Share Link"
-        description="Paste a BriefReady link to open a shared request, questions, or answers."
+        title="Import Link"
       >
         <form onSubmit={handleImportLinkSubmit} className="space-y-4">
           <Input
             id="import-link-input"
-            aria-label="BriefReady share link"
-            placeholder="https://…/shared#data=…"
+            aria-label="Share link"
+            placeholder="https://…/shared?code=… or #data=…"
             value={importLink}
             onChange={(e) => setImportLink(e.target.value)}
             className="font-mono text-[13px]"
@@ -505,18 +488,17 @@ function DashboardContent() {
               Cancel
             </Button>
             <Button type="submit" variant="primary">
-              Open Link
+              Open
             </Button>
           </div>
         </form>
       </Sheet>
 
-      {/* Delete Brief Confirmation Sheet */}
+      {/* Delete Confirmation Sheet */}
       <Sheet
         open={Boolean(pendingDelete)}
         onClose={() => setPendingDelete(null)}
-        title={`Delete "${pendingDelete?.title ?? ""}"?`}
-        description="Removes this brief from your device. You can tap Undo right after."
+        title={`Delete "${pendingDelete?.brief.title ?? ""}"?`}
       >
         <div className="flex items-center justify-end gap-2 pt-1">
           <Button variant="secondary" onClick={() => setPendingDelete(null)}>
@@ -528,6 +510,13 @@ function DashboardContent() {
           </Button>
         </div>
       </Sheet>
+
+      {/* Match Talent Drawer */}
+      <MatchTalentDrawer
+        open={Boolean(matchBrief)}
+        onClose={() => setMatchBrief(null)}
+        brief={matchBrief}
+      />
     </div>
   );
 }

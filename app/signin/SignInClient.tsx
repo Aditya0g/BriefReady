@@ -2,13 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import {
-  Eye,
-  EyeOff,
-  FileCheck2,
-  Loader2,
-  ShieldAlert,
-} from "lucide-react";
+import { Eye, EyeOff, FileCheck2, Loader2, ShieldAlert } from "lucide-react";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { Input } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
@@ -61,7 +55,7 @@ export default function SignInClient() {
       return;
     }
     if (!EMAIL_PATTERN.test(email.trim())) {
-      setError("Enter a valid email address (for example, name@domain.com).");
+      setError("Enter a valid email address.");
       return;
     }
     if (password.length < 6) {
@@ -83,7 +77,7 @@ export default function SignInClient() {
 
       setSession(result.session);
       showToast(
-        mode === "signin" ? `Welcome back, ${result.session.name}` : "Profile created",
+        mode === "signin" ? `Welcome back, ${result.session.name}` : "Account created",
         "success"
       );
       router.push(destination);
@@ -94,46 +88,32 @@ export default function SignInClient() {
 
   const handleGuest = () => {
     continueAsGuest(role);
-    showToast(
-      `Signed in as Guest (${role === "giver" ? "Task Giver" : "Task Doer"})`,
-      "info"
-    );
+    showToast(`Guest · ${role === "giver" ? "Giver" : "Doer"}`, "info");
     router.push(destination);
   };
 
   return (
     <div className="flex-1 flex items-center justify-center px-4 py-12">
-      <div className="surface-card rounded-[22px] p-7 w-full max-w-[400px] space-y-5">
+      <div className="surface-card rounded-[22px] p-7 w-full max-w-[390px] space-y-5">
         <div className="text-center">
           <div className="w-10 h-10 rounded-[12px] bg-[var(--accent)] text-white inline-flex items-center justify-center mb-3">
             <FileCheck2 className="w-5 h-5" aria-hidden="true" />
           </div>
           <h1 className="text-[24px] font-semibold tracking-[-0.025em] text-[var(--label)]">
-            {mode === "signin" ? "Sign in to BriefReady" : "Create profile"}
+            {mode === "signin" ? "Sign in" : "Create account"}
           </h1>
-          <p className="mt-1 text-[13.5px] text-[var(--label-2)]">
-            Everything stays private on this device.
-          </p>
         </div>
 
-        {/* Clean segmented role choice */}
-        <div className="space-y-1.5 text-center">
-          <SegmentedControl<UserRole>
-            ariaLabel="How will you use BriefReady?"
-            fullWidth
-            value={role}
-            onChange={setRole}
-            options={[
-              { value: "doer", label: "I do tasks" },
-              { value: "giver", label: "I give tasks" },
-            ]}
-          />
-          <p className="text-[12px] text-[var(--label-3)]">
-            {role === "giver"
-              ? "Write clear requests and answer questions."
-              : "Turn messages into verified briefs."}
-          </p>
-        </div>
+        <SegmentedControl<UserRole>
+          ariaLabel="Role"
+          fullWidth
+          value={role}
+          onChange={setRole}
+          options={[
+            { value: "doer", label: "I do tasks" },
+            { value: "giver", label: "I give tasks" },
+          ]}
+        />
 
         <form onSubmit={handleSubmit} noValidate className="space-y-3">
           {mode === "signup" && (
@@ -141,8 +121,8 @@ export default function SignInClient() {
               id="auth-name"
               type="text"
               autoComplete="name"
-              aria-label="Display name (optional)"
-              placeholder="Display name (optional)"
+              aria-label="Name"
+              placeholder="Name (optional)"
               value={name}
               onChange={(e) => setName(e.target.value)}
             />
@@ -162,11 +142,9 @@ export default function SignInClient() {
             <Input
               id="auth-password"
               type={showPassword ? "text" : "password"}
-              autoComplete={
-                mode === "signin" ? "current-password" : "new-password"
-              }
+              autoComplete={mode === "signin" ? "current-password" : "new-password"}
               aria-label="Password"
-              placeholder="Password (6+ characters)"
+              placeholder="Password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               className="pr-11"
@@ -203,15 +181,13 @@ export default function SignInClient() {
           >
             {submitting ? (
               <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-            ) : mode === "signin" ? (
-              "Continue"
             ) : (
-              "Create Account"
+              "Continue"
             )}
           </Button>
         </form>
 
-        <div className="space-y-2.5 pt-1 border-t border-[var(--separator)]">
+        <div className="space-y-2.5 pt-2 border-t border-[var(--separator)]">
           <Button variant="secondary" className="w-full" onClick={handleGuest}>
             Continue as Guest
           </Button>
@@ -221,9 +197,7 @@ export default function SignInClient() {
             onClick={() => switchMode(mode === "signin" ? "signup" : "signin")}
             className="w-full text-center text-[13px] font-medium text-[var(--accent)] hover:underline cursor-pointer pt-1"
           >
-            {mode === "signin"
-              ? "New here? Create an account"
-              : "Already have a profile? Sign in"}
+            {mode === "signin" ? "Create account" : "Sign in"}
           </button>
         </div>
       </div>

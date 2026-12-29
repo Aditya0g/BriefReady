@@ -4,11 +4,7 @@ import React from "react";
 import { Copy, Download } from "lucide-react";
 import { Sheet } from "@/components/ui/Sheet";
 import { Button } from "@/components/ui/Button";
-import {
-  exportEmail,
-  exportMarkdown,
-  exportWhatsApp,
-} from "@/lib/exporters";
+import { exportEmail, exportMarkdown, exportWhatsApp } from "@/lib/exporters";
 import type { Brief } from "@/lib/types";
 import type { ExportFormat } from "./ExportBar";
 
@@ -27,10 +23,10 @@ export function ExportPreviewSheet({
 
   const title =
     format === "whatsapp"
-      ? "WhatsApp / Chat Message"
+      ? "WhatsApp / Chat"
       : format === "email"
       ? "Formal Email"
-      : "Editable Brief Markdown";
+      : "Markdown";
 
   const content =
     format === "whatsapp"
@@ -40,10 +36,11 @@ export function ExportPreviewSheet({
       : exportMarkdown(brief);
 
   const handleDownloadMarkdown = () => {
-    const slug = brief.title
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-|-$/g, "") || "brief";
+    const slug =
+      brief.title
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "") || "brief";
     const blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -54,14 +51,9 @@ export function ExportPreviewSheet({
   };
 
   return (
-    <Sheet
-      open={Boolean(format)}
-      onClose={onClose}
-      title={`Preview: ${title}`}
-      description="Inspect the exact message before copying or sharing."
-    >
+    <Sheet open={Boolean(format)} onClose={onClose} title={title}>
       <div className="space-y-4">
-        <pre className="rounded-[14px] p-4 bg-[var(--surface)] border border-[var(--separator)] text-[13px] leading-relaxed text-[var(--label)] whitespace-pre-wrap break-words font-mono max-h-[50vh] overflow-y-auto">
+        <pre className="rounded-[14px] p-4 bg-[var(--surface)] border border-[var(--separator)] text-[13px] leading-relaxed text-[var(--label)] whitespace-pre-wrap break-words font-mono max-h-[52vh] overflow-y-auto">
           {content}
         </pre>
 
@@ -80,7 +72,7 @@ export function ExportPreviewSheet({
             }}
           >
             <Copy className="w-4 h-4" aria-hidden="true" />
-            Copy to Clipboard
+            Copy
           </Button>
         </div>
       </div>

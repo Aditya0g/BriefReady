@@ -108,9 +108,6 @@ export function GiverWorkspaceView({
           <h2 className="text-[17px] font-semibold text-[var(--label)]">
             Open Questions ({openItems.length})
           </h2>
-          <p className="mt-0.5 text-[13px] text-[var(--label-2)]">
-            Answer what you can. Anything left blank stays “To be confirmed”.
-          </p>
         </div>
 
         {openItems.length === 0 ? (
@@ -120,10 +117,7 @@ export function GiverWorkspaceView({
               aria-hidden="true"
             />
             <p className="text-[15px] font-semibold text-[var(--label)]">
-              Everything is answered.
-            </p>
-            <p className="text-[13px] text-[var(--label-2)]">
-              Share this aligned brief back with the person doing the task.
+              All answered
             </p>
           </div>
         ) : (

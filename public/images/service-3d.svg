@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500" width="800" height="500">
+  <defs>
+    <linearGradient id="bg-3d" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#E9ECEF"/>
+      <stop offset="55%" stop-color="#F6F7F9"/>
+      <stop offset="100%" stop-color="#DFE4EA"/>
+    </linearGradient>
+    <linearGradient id="cube-top" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E5E9F0"/>
+    </linearGradient>
+    <linearGradient id="cube-left" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#CBD2DC"/>
+      <stop offset="100%" stop-color="#9AA5B4"/>
+    </linearGradient>
+    <linearGradient id="cube-right" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#3B4252"/>
+      <stop offset="100%" stop-color="#1D1D1F"/>
+    </linearGradient>
+    <radialGradient id="floor-sh" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#1D1D1F" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#1D1D1F" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sphere-3d" x1="0.28" y1="0.22" x2="0.82" y2="0.85">
+      <stop offset="0%" stop-color="#60B0FF"/>
+      <stop offset="55%" stop-color="#0071E3"/>
+      <stop offset="100%" stop-color="#003D82"/>
+    </linearGradient>
+  </defs>
+  <rect width="800" height="500" fill="url(#bg-3d)"/>
+  <!-- Floor shadow -->
+  <ellipse cx="400" cy="398" rx="220" ry="34" fill="url(#floor-sh)"/>
+
+  <!-- Isometric hardware enclosure -->
+  <polygon points="400,126 572,216 400,306 228,216" fill="url(#cube-top)"/>
+  <polygon points="228,216 400,306 400,382 228,292" fill="url(#cube-left)"/>
+  <polygon points="572,216 400,306 400,382 572,292" fill="url(#cube-right)"/>
+
+  <!-- Anodized top dial & accent sphere -->
+  <ellipse cx="364" cy="216" rx="64" ry="34" fill="#F0F2F5" stroke="#D1D5DB" stroke-width="2"/>
+  <ellipse cx="364" cy="212" rx="46" ry="24" fill="#1D1D1F"/>
+  <circle cx="496" cy="186" r="52" fill="url(#sphere-3d)"/>
+  <ellipse cx="478" cy="166" rx="18" ry="11" fill="#FFFFFF" opacity="0.45" transform="rotate(-24 478 166)"/>
+  <!-- Hardware LED strip -->
+  <line x1="428" y1="330" x2="544" y2="270" stroke="#2997FF" stroke-width="5" stroke-linecap="round"/>
+</svg>

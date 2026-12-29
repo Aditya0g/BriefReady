@@ -2,12 +2,13 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useSearchParams } from "next/navigation";
 import {
   ArrowLeft,
   ArrowLeftRight,
   Check,
   ChevronDown,
+  Compass,
   FileText,
   Loader2,
   Mail,
@@ -18,6 +19,7 @@ import {
 } from "lucide-react";
 import { AuthGuard } from "@/components/nav/AuthGuard";
 import { Button } from "@/components/ui/Button";
+import { Select } from "@/components/ui/Select";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { Sheet } from "@/components/ui/Sheet";
 import { ConflictBanner } from "@/components/workspace/ConflictBanner";
@@ -29,8 +31,9 @@ import { ReplyDrawer } from "@/components/workspace/ReplyDrawer";
 import type { ExportFormat } from "@/components/workspace/ExportBar";
 import { ExportPreviewSheet } from "@/components/workspace/ExportPreviewSheet";
 import { ShareSheet } from "@/components/workspace/ShareSheet";
+import { MatchTalentDrawer } from "@/components/workspace/MatchTalentDrawer";
 import { useApp } from "@/components/AppProvider";
-import { loadBriefById, saveBrief } from "@/lib/storage";
+import { loadBriefById } from "@/lib/storage";
 import { reconcileConflicts } from "@/lib/meaningCheck";
 import {
   CATEGORIES,
@@ -44,7 +47,12 @@ type MobileTab = "brief" | "source";
 
 function WorkspaceInner() {
   const params = useParams<{ id: string }>();
-  const { role, setRole, settings, showToast } = useApp();
+  const searchParams = useSearchParams();
+  const { role, setRole, settings, showToast, briefs, syncBrief } = useApp();
+
+  const roleOverride = searchParams.get("role");
+  const effectiveRole =
+    roleOverride === "giver" || roleOverride === "doer" ? roleOverride : role;
 
   const [brief, setBrief] = useState<Brief | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -60,6 +68,7 @@ function WorkspaceInner() {
 
   const [previewFormat, setPreviewFormat] = useState<ExportFormat | null>(null);
   const [shareOpen, setShareOpen] = useState(false);
+  const [matchOpen, setMatchOpen] = useState(false);
   const [clearOpen, setClearOpen] = useState(false);
 
   const [editingTitle, setEditingTitle] = useState(false);
@@ -68,14 +77,42 @@ function WorkspaceInner() {
   useEffect(() => {
     const id = params?.id;
     if (!id) return;
-    const found = loadBriefById(id);
-    const frame = window.requestAnimationFrame(() => {
-      setBrief(found);
-      setTitleDraft(found?.title ?? "");
-      setLoaded(true);
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [params?.id]);
+    let cancelled = false;
+    const fromState = briefs.find((b) => b.id === id) ?? loadBriefById(id);
+
+    if (fromState) {
+      const frame = window.requestAnimationFrame(() => {
+        if (cancelled) return;
+        setBrief(fromState);
+        setTitleDraft(fromState.title);
+        setLoaded(true);
+      });
+      return () => {
+        cancelled = true;
+        window.cancelAnimationFrame(frame);
+      };
+    }
+
+    fetch(`/api/briefs/${encodeURIComponent(id)}`)
+      .then(async (r) => {
+        if (!r.ok) return null;
+        const data = (await r.json()) as { brief?: Brief };
+        return data.brief ?? null;
+      })
+      .then((remote) => {
+        if (cancelled) return;
+        setBrief(remote);
+        setTitleDraft(remote?.title ?? "");
+        setLoaded(true);
+      })
+      .catch(() => {
+        if (!cancelled) setLoaded(true);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [params?.id, briefs]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -96,15 +133,16 @@ function WorkspaceInner() {
   }, [menuOpen]);
 
   const persist = (next: Brief) => {
-    const saved = saveBrief(next);
-    setBrief(saved);
+    const updated: Brief = { ...next, updatedAt: new Date().toISOString() };
+    setBrief(updated);
+    syncBrief(updated);
   };
 
   if (!loaded) {
     return (
       <div className="flex-1 flex items-center justify-center p-12 text-[var(--label-2)]">
         <Loader2 className="w-4 h-4 animate-spin mr-2" aria-hidden="true" />
-        <span>Loading brief…</span>
+        <span>Loading…</span>
       </div>
     );
   }
@@ -115,14 +153,11 @@ function WorkspaceInner() {
         <h1 className="text-[24px] font-semibold text-[var(--label)]">
           Brief not found
         </h1>
-        <p className="mt-2 text-[15px] text-[var(--label-2)]">
-          This draft may have been deleted or belongs to a different browser.
-        </p>
         <div className="mt-6">
           <Link href="/dashboard">
             <Button variant="primary">
               <ArrowLeft className="w-4 h-4" aria-hidden="true" />
-              Back to {role === "giver" ? "My Requests" : "Incoming Briefs"}
+              Back
             </Button>
           </Link>
         </div>
@@ -131,7 +166,7 @@ function WorkspaceInner() {
   }
 
   const openCount = countBlockingOpen(brief.items);
-  const isGiver = role === "giver";
+  const isGiver = effectiveRole === "giver";
 
   const handleSaveTitle = () => {
     const cleaned = titleDraft.trim();
@@ -145,7 +180,7 @@ function WorkspaceInner() {
 
   const handleCategoryChange = (nextCategory: Category) => {
     persist({ ...brief, category: nextCategory });
-    showToast(`Category updated to ${nextCategory}`, "info");
+    showToast(`Category: ${nextCategory}`, "info");
   };
 
   const handleFocusQuote = (itemId: string) => {
@@ -161,7 +196,7 @@ function WorkspaceInner() {
       setActiveItemId(match.id);
       setMobileTab("source");
     } else {
-      showToast(`Look for “${quote}” in the client message`, "info");
+      showToast(`Find “${quote}”`, "info");
       setMobileTab("source");
     }
   };
@@ -201,7 +236,7 @@ function WorkspaceInner() {
       brief.conflicts
     );
     persist({ ...brief, items: nextItems, conflicts: nextConflicts });
-    showToast("Field updated", "success");
+    showToast("Updated", "success");
   };
 
   const handleApplySuggestion = (itemId: string, suggestion: string) => {
@@ -227,7 +262,7 @@ function WorkspaceInner() {
       brief.conflicts
     );
     persist({ ...brief, items: nextItems, conflicts: nextConflicts });
-    showToast(`Confirmed as "${suggestion}"`, "success");
+    showToast(`Confirmed: ${suggestion}`, "success");
   };
 
   const handleMarkOutOfScope = (itemId: string) => {
@@ -250,7 +285,7 @@ function WorkspaceInner() {
       };
     });
     persist({ ...brief, items: nextItems });
-    showToast("Restored original value", "info");
+    showToast("Reset", "info");
   };
 
   const handleGiverSaveAnswers = (
@@ -296,7 +331,7 @@ function WorkspaceInner() {
       handoffStage:
         countBlockingOpen(nextItems) === 0 ? "aligned" : "answers_sent",
     });
-    showToast("Answers saved", "success");
+    showToast("Saved", "success");
   };
 
   const handleCopy = async (label: string, text: string) => {
@@ -304,7 +339,7 @@ function WorkspaceInner() {
       await navigator.clipboard.writeText(text);
       showToast(`${label} copied`, "success");
     } catch {
-      showToast("Clipboard blocked — copy manually instead.", "error");
+      showToast("Clipboard blocked", "error");
     }
   };
 
@@ -330,7 +365,7 @@ function WorkspaceInner() {
       }
 
       const updatedCount = (data.newlyConfirmedIds ?? []).length;
-      const nextBrief: Brief = {
+      persist({
         ...brief,
         items: data.updatedItems,
         conflicts: data.conflicts ?? brief.conflicts,
@@ -348,20 +383,17 @@ function WorkspaceInner() {
           countBlockingOpen(data.updatedItems) === 0
             ? "aligned"
             : brief.handoffStage,
-      };
+      });
 
-      persist(nextBrief);
       showToast(
         updatedCount === 0
-          ? "Reply saved. No open fields matched."
-          : updatedCount === 1
-          ? "1 field updated from reply."
-          : `${updatedCount} fields updated from reply.`,
+          ? "Reply saved"
+          : `${updatedCount} updated`,
         updatedCount > 0 ? "success" : "info"
       );
       return true;
     } catch {
-      showToast("Network error while updating from reply.", "error");
+      showToast("Network error", "error");
       return false;
     } finally {
       setReplySubmitting(false);
@@ -384,7 +416,7 @@ function WorkspaceInner() {
       });
       const data = await resp.json();
       if (!resp.ok) {
-        showToast(data.error ?? "Could not analyze message.", "error");
+        showToast(data.error ?? "Analysis failed", "error");
         return;
       }
       persist({
@@ -398,16 +430,16 @@ function WorkspaceInner() {
         analyzedBy: data.analyzedBy,
       });
       setTitleDraft(data.title);
-      showToast("Brief created", "success");
+      showToast("Analyzed", "success");
     } catch {
-      showToast("Network error while analyzing.", "error");
+      showToast("Network error", "error");
     } finally {
       setReanalyzing(false);
     }
   };
 
   const handleClearWorkspace = () => {
-    const cleared: Brief = {
+    persist({
       ...brief,
       sourceMessage: "",
       items: brief.items.map((item) => ({
@@ -440,11 +472,10 @@ function WorkspaceInner() {
       conflicts: [],
       replies: [],
       supersededQuotes: {},
-    };
-    persist(cleared);
+    });
     setClearOpen(false);
     setActiveItemId(null);
-    showToast("Workspace cleared", "info");
+    showToast("Cleared", "info");
   };
 
   const handleShareCopied = () => {
@@ -461,23 +492,19 @@ function WorkspaceInner() {
         },
       ],
     });
-    showToast(
-      isGiver ? "Answers link copied" : "Questions link copied",
-      "success"
-    );
+    showToast("Link copied", "success");
   };
 
   return (
-    <div className="max-w-[1240px] mx-auto w-full px-4 sm:px-6 pt-6 pb-16 space-y-5">
-      {/* Calm, single-row header — no pill soup, no floating bottom toolbar */}
+    <div className="max-w-[1280px] mx-auto w-full px-4 sm:px-6 pt-6 pb-16 space-y-5">
       <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-1">
         <div className="min-w-0 flex-1 space-y-1">
           <Link
             href="/dashboard"
-            className="inline-flex items-center gap-1 text-[13px] font-medium text-[var(--label-2)] hover:text-[var(--accent)] transition-hig rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+            className="inline-flex items-center gap-1 text-[13px] font-medium text-[var(--label-2)] hover:text-[var(--accent)] transition-hig rounded"
           >
             <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
-            {isGiver ? "My Requests" : "Incoming Briefs"}
+            {isGiver ? "Requests" : "Briefs"}
           </Link>
 
           {editingTitle ? (
@@ -506,7 +533,6 @@ function WorkspaceInner() {
               <button
                 type="button"
                 onClick={() => setEditingTitle(true)}
-                title="Click to rename"
                 className="text-left hover:text-[var(--accent)] transition-hig cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
               >
                 {brief.title}
@@ -514,21 +540,19 @@ function WorkspaceInner() {
             </h1>
           )}
 
-          {/* Single calm metadata line */}
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-[var(--label-2)] pt-0.5">
-            <select
+            <Select
               aria-label="Project category"
+              compact
               value={brief.category}
               onChange={(e) => handleCategoryChange(e.target.value as Category)}
-              className="h-[26px] leading-[26px] pl-0 pr-1 bg-transparent text-[13px] font-medium text-[var(--label-2)] hover:text-[var(--label)] cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-              style={{ appearance: "auto", WebkitAppearance: "menulist" }}
             >
               {CATEGORIES.map((c) => (
                 <option key={c} value={c}>
                   {c}
                 </option>
               ))}
-            </select>
+            </Select>
             <span className="hidden sm:inline text-[var(--label-3)]" aria-hidden="true">·</span>
             <ProgressIndicator openCount={openCount} />
             <span className="hidden sm:inline text-[var(--label-3)]" aria-hidden="true">·</span>
@@ -538,8 +562,16 @@ function WorkspaceInner() {
           </div>
         </div>
 
-        {/* Just 2 calm header actions */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => setMatchOpen(true)}
+          >
+            <Compass className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
+            <span>Match Talent</span>
+          </Button>
+
           <div ref={menuRef} className="relative">
             <Button
               size="sm"
@@ -555,8 +587,8 @@ function WorkspaceInner() {
             {menuOpen && (
               <div
                 role="menu"
-                aria-label="Export and share options"
-                className="absolute left-0 sm:left-auto sm:right-0 mt-1.5 w-[236px] sheet-surface rounded-[14px] p-1.5 z-40"
+                aria-label="Export options"
+                className="absolute left-0 sm:left-auto sm:right-0 mt-1.5 w-[228px] sheet-surface rounded-[14px] p-1.5 z-40"
               >
                 <button
                   type="button"
@@ -565,7 +597,7 @@ function WorkspaceInner() {
                     setMenuOpen(false);
                     setShareOpen(true);
                   }}
-                  className="w-full min-h-[38px] px-3 rounded-[9px] text-[13px] font-medium text-[var(--label)] hover:bg-[var(--separator)] inline-flex items-center gap-2.5 cursor-pointer"
+                  className="w-full min-h-[36px] px-3 rounded-[9px] text-[13px] font-medium text-[var(--label)] hover:bg-[var(--separator)] inline-flex items-center gap-2.5 cursor-pointer"
                 >
                   <Send className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
                   {isGiver ? "Share Answers Link" : "Send Questions Link"}
@@ -580,10 +612,10 @@ function WorkspaceInner() {
                     setMenuOpen(false);
                     setPreviewFormat("whatsapp");
                   }}
-                  className="w-full min-h-[38px] px-3 rounded-[9px] text-[13px] text-[var(--label)] hover:bg-[var(--separator)] inline-flex items-center gap-2.5 cursor-pointer"
+                  className="w-full min-h-[36px] px-3 rounded-[9px] text-[13px] text-[var(--label)] hover:bg-[var(--separator)] inline-flex items-center gap-2.5 cursor-pointer"
                 >
                   <MessageCircle className="w-3.5 h-3.5 text-[var(--label-2)]" aria-hidden="true" />
-                  WhatsApp Message
+                  WhatsApp
                 </button>
                 <button
                   type="button"
@@ -592,10 +624,10 @@ function WorkspaceInner() {
                     setMenuOpen(false);
                     setPreviewFormat("email");
                   }}
-                  className="w-full min-h-[38px] px-3 rounded-[9px] text-[13px] text-[var(--label)] hover:bg-[var(--separator)] inline-flex items-center gap-2.5 cursor-pointer"
+                  className="w-full min-h-[36px] px-3 rounded-[9px] text-[13px] text-[var(--label)] hover:bg-[var(--separator)] inline-flex items-center gap-2.5 cursor-pointer"
                 >
                   <Mail className="w-3.5 h-3.5 text-[var(--label-2)]" aria-hidden="true" />
-                  Formal Email
+                  Email
                 </button>
                 <button
                   type="button"
@@ -604,10 +636,10 @@ function WorkspaceInner() {
                     setMenuOpen(false);
                     setPreviewFormat("markdown");
                   }}
-                  className="w-full min-h-[38px] px-3 rounded-[9px] text-[13px] text-[var(--label)] hover:bg-[var(--separator)] inline-flex items-center gap-2.5 cursor-pointer"
+                  className="w-full min-h-[36px] px-3 rounded-[9px] text-[13px] text-[var(--label)] hover:bg-[var(--separator)] inline-flex items-center gap-2.5 cursor-pointer"
                 >
                   <FileText className="w-3.5 h-3.5 text-[var(--label-2)]" aria-hidden="true" />
-                  Markdown Brief (.md)
+                  Markdown (.md)
                 </button>
 
                 <div className="my-1 border-t border-[var(--separator)]" />
@@ -619,10 +651,10 @@ function WorkspaceInner() {
                     setMenuOpen(false);
                     setRole(isGiver ? "doer" : "giver");
                   }}
-                  className="w-full min-h-[38px] px-3 rounded-[9px] text-[13px] text-[var(--label)] hover:bg-[var(--separator)] inline-flex items-center gap-2.5 cursor-pointer"
+                  className="w-full min-h-[36px] px-3 rounded-[9px] text-[13px] text-[var(--label)] hover:bg-[var(--separator)] inline-flex items-center gap-2.5 cursor-pointer"
                 >
                   <ArrowLeftRight className="w-3.5 h-3.5 text-[var(--label-2)]" aria-hidden="true" />
-                  Switch to {isGiver ? "Task Doer" : "Task Giver"}
+                  Switch to {isGiver ? "Doer" : "Giver"}
                 </button>
                 <button
                   type="button"
@@ -631,30 +663,22 @@ function WorkspaceInner() {
                     setMenuOpen(false);
                     setClearOpen(true);
                   }}
-                  className="w-full min-h-[38px] px-3 rounded-[9px] text-[13px] text-[var(--status-review-fg)] hover:bg-[var(--status-review-bg)] inline-flex items-center gap-2.5 cursor-pointer"
+                  className="w-full min-h-[36px] px-3 rounded-[9px] text-[13px] text-[var(--status-review-fg)] hover:bg-[var(--status-review-bg)] inline-flex items-center gap-2.5 cursor-pointer"
                 >
                   <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                  Clear Workspace…
+                  Clear Workspace
                 </button>
               </div>
             )}
           </div>
 
           {isGiver ? (
-            <Button
-              size="sm"
-              variant="primary"
-              onClick={() => setShareOpen(true)}
-            >
+            <Button size="sm" variant="primary" onClick={() => setShareOpen(true)}>
               <Send className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Share Answers</span>
             </Button>
           ) : (
-            <Button
-              size="sm"
-              variant="primary"
-              onClick={() => setReplyOpen(true)}
-            >
+            <Button size="sm" variant="primary" onClick={() => setReplyOpen(true)}>
               <Reply className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Add Reply</span>
             </Button>
@@ -662,7 +686,6 @@ function WorkspaceInner() {
         </div>
       </header>
 
-      {/* Single compact conflict strip */}
       <ConflictBanner
         conflicts={brief.conflicts}
         onSelectQuote={handleSelectConflictQuote}
@@ -676,21 +699,19 @@ function WorkspaceInner() {
         />
       ) : (
         <>
-          {/* Mobile pane switch */}
           <div className="lg:hidden">
             <SegmentedControl<MobileTab>
-              ariaLabel="Switch workspace pane"
+              ariaLabel="Switch pane"
               fullWidth
               value={mobileTab}
               onChange={setMobileTab}
               options={[
                 { value: "brief", label: "Brief" },
-                { value: "source", label: "Client Message" },
+                { value: "source", label: "Message" },
               ]}
             />
           </div>
 
-          {/* Spacious, clean split-screen workspace */}
           <div className="grid lg:grid-cols-12 gap-6 items-start">
             <div
               className={`lg:col-span-5 ${
@@ -729,7 +750,6 @@ function WorkspaceInner() {
         </>
       )}
 
-      {/* Export Preview Sheet */}
       <ExportPreviewSheet
         brief={brief}
         format={previewFormat}
@@ -737,7 +757,6 @@ function WorkspaceInner() {
         onCopy={handleCopy}
       />
 
-      {/* Share Link Sheet */}
       <ShareSheet
         open={shareOpen}
         onClose={() => setShareOpen(false)}
@@ -746,7 +765,6 @@ function WorkspaceInner() {
         onLinkCopied={handleShareCopied}
       />
 
-      {/* Reply Update Drawer */}
       <ReplyDrawer
         open={replyOpen}
         onClose={() => setReplyOpen(false)}
@@ -754,12 +772,16 @@ function WorkspaceInner() {
         onSubmit={handleReplySubmit}
       />
 
-      {/* Clear Workspace Confirmation Sheet */}
+      <MatchTalentDrawer
+        open={matchOpen}
+        onClose={() => setMatchOpen(false)}
+        brief={brief}
+      />
+
       <Sheet
         open={clearOpen}
         onClose={() => setClearOpen(false)}
         title="Clear Workspace?"
-        description="This clears the message and replies, resetting every field to “To be confirmed”. You can paste a new message right afterward."
       >
         <div className="flex items-center justify-end gap-2 pt-2">
           <Button variant="secondary" onClick={() => setClearOpen(false)}>
@@ -767,7 +789,7 @@ function WorkspaceInner() {
           </Button>
           <Button variant="destructive" onClick={handleClearWorkspace}>
             <Trash2 className="w-4 h-4" aria-hidden="true" />
-            Clear Workspace
+            Clear
           </Button>
         </div>
       </Sheet>

@@ -15,10 +15,10 @@ import {
 import { AuthGuard } from "@/components/nav/AuthGuard";
 import { Button } from "@/components/ui/Button";
 import { Input, Textarea } from "@/components/ui/Input";
+import { Select } from "@/components/ui/Select";
 import { ShareSheet } from "@/components/workspace/ShareSheet";
 import { useApp } from "@/components/AppProvider";
 import { analyzeWithMock } from "@/lib/mockAnalyzer";
-import { saveBrief } from "@/lib/storage";
 import {
   CATEGORIES,
   CORE_DIMENSIONS,
@@ -33,7 +33,7 @@ const PRIMARY_DIMS = ["Goal", "Timeline", "Budget"];
 
 function RequestComposerInner() {
   const router = useRouter();
-  const { showToast } = useApp();
+  const { syncBrief, showToast } = useApp();
 
   const [category, setCategory] = useState<Category>("Website");
   const [title, setTitle] = useState("");
@@ -97,7 +97,7 @@ function RequestComposerInner() {
       summary.trim().length >= 3 ||
       Object.values(fields).some((v) => v.trim().length > 0);
     if (!hasContent) {
-      setError("Describe what you need or fill in at least one field.");
+      setError("Describe the request or fill a field.");
       return;
     }
     setError(null);
@@ -120,7 +120,7 @@ function RequestComposerInner() {
       createdAt: now,
       updatedAt: now,
     };
-    saveBrief(brief);
+    syncBrief(brief);
     setShareBrief(brief);
     showToast("Request saved", "success");
   };
@@ -133,14 +133,11 @@ function RequestComposerInner() {
           className="inline-flex items-center gap-1 text-[13px] font-medium text-[var(--label-2)] hover:text-[var(--accent)] transition-hig rounded"
         >
           <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
-          My Requests
+          Requests
         </Link>
         <h1 className="text-[30px] font-semibold tracking-[-0.025em] text-[var(--label)] mt-1.5">
-          Write a Request
+          New Request
         </h1>
-        <p className="mt-1 text-[14.5px] text-[var(--label-2)]">
-          Share what you know. Anything blank stays honestly marked “To be confirmed”.
-        </p>
       </div>
 
       <form
@@ -158,7 +155,7 @@ function RequestComposerInner() {
               </label>
               <Input
                 id="req-title"
-                placeholder="e.g. Bakery Website Redesign"
+                placeholder="Bakery Website Redesign"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
               />
@@ -171,22 +168,21 @@ function RequestComposerInner() {
               >
                 Type
               </label>
-              <select
+              <Select
                 id="req-category"
+                wrapperClassName="w-full"
                 value={category}
                 onChange={(e) => {
                   setCategory(e.target.value as Category);
                   setFields({});
                 }}
-                className="w-full h-[44px] px-3.5 rounded-[12px] bg-[var(--surface)] border border-[var(--separator-strong)] text-[15px] text-[var(--label)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-                style={{ appearance: "auto", WebkitAppearance: "menulist" }}
               >
                 {CATEGORIES.map((c) => (
                   <option key={c} value={c}>
                     {c}
                   </option>
                 ))}
-              </select>
+              </Select>
             </div>
           </div>
 
@@ -195,14 +191,14 @@ function RequestComposerInner() {
               htmlFor="req-summary"
               className="block text-[13px] font-medium text-[var(--label)] mb-1.5"
             >
-              What do you need?
+              Details
             </label>
             <Textarea
               id="req-summary"
               rows={4}
               value={summary}
               onChange={(e) => setSummary(e.target.value)}
-              placeholder="Describe the project in your own words (English or Hinglish)…"
+              placeholder="Project summary…"
             />
           </div>
 
@@ -242,8 +238,8 @@ function RequestComposerInner() {
                     <ChevronDown className="w-4 h-4" aria-hidden="true" />
                   )}
                   {showMoreDims
-                    ? "Hide extra details"
-                    : `Add more details (${extraDims.join(", ")})`}
+                    ? "Hide extra fields"
+                    : `More fields (${extraDims.length})`}
                 </button>
 
                 {showMoreDims && (
@@ -282,9 +278,8 @@ function RequestComposerInner() {
           )}
         </div>
 
-        {/* Calm Pre-Send Check sidebar */}
         <aside className="lg:col-span-4 surface-card rounded-[18px] p-5 space-y-4 lg:sticky lg:top-[76px]">
-          <div className="space-y-1">
+          <div className="space-y-1.5">
             <p className="text-[12px] font-semibold uppercase tracking-[0.06em] text-[var(--label-3)]">
               Pre-Send Check
             </p>
@@ -320,10 +315,6 @@ function RequestComposerInner() {
             </div>
           )}
 
-          <p className="text-[13px] text-[var(--label-2)] leading-relaxed">
-            You can send now even with open items — the other person can reply with structured questions in one click.
-          </p>
-
           <Button type="submit" variant="primary" className="w-full">
             <Send className="w-4 h-4" aria-hidden="true" />
             Create &amp; Share Link
@@ -341,7 +332,7 @@ function RequestComposerInner() {
           }}
           brief={shareBrief}
           kind="request"
-          onLinkCopied={() => showToast("Request link copied", "success")}
+          onLinkCopied={() => showToast("Link copied", "success")}
         />
       )}
     </div>

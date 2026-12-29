@@ -374,3 +374,190 @@ export const ModelReplyUpdateSchema = z.object({
     )
     .optional(),
 });
+
+// --- Marketplace, Orders & Messaging ---
+
+export const MARKETPLACE_CATEGORIES = [
+  "UI/UX & Design Systems",
+  "Web Development",
+  "Brand Strategy",
+  "Copywriting",
+  "3D & Industrial",
+  "Video & Motion",
+] as const;
+export type MarketplaceCategory = (typeof MARKETPLACE_CATEGORIES)[number];
+
+export const TIER_KEYS = ["basic", "standard", "premium"] as const;
+export type TierKey = (typeof TIER_KEYS)[number];
+
+export interface ServiceTier {
+  key: TierKey;
+  label: string;
+  title: string;
+  price: number;
+  deliveryDays: number;
+  revisions: string;
+  description: string;
+  items: string[];
+}
+
+export interface ServiceReview {
+  id: string;
+  author: string;
+  rating: string;
+  comment: string;
+  meta: string;
+}
+
+export interface ServiceItem {
+  id: string;
+  title: string;
+  category: MarketplaceCategory;
+  breadcrumb: string;
+  sellerName: string;
+  sellerBadge: string;
+  sellerAvatar: string;
+  sellerLocation: string;
+  sellerResponseTime: string;
+  rating: number;
+  reviewCount: number;
+  startingPrice: number;
+  deliveryDays: number;
+  language: string;
+  image: string;
+  gallery: Array<{ src: string; alt: string }>;
+  about: string;
+  tags: string[];
+  faqs: Array<{ q: string; a: string }>;
+  reviews: ServiceReview[];
+  tiers: Record<TierKey, ServiceTier>;
+}
+
+export const ORDER_STATUSES = ["active", "review", "completed", "draft"] as const;
+export type OrderStatus = (typeof ORDER_STATUSES)[number];
+
+export interface MarketplaceOrder {
+  id: string;
+  code: string;
+  serviceId: string;
+  title: string;
+  sellerName: string;
+  sellerAvatar: string;
+  image: string;
+  tierLabel: string;
+  status: OrderStatus;
+  statusLabel: string;
+  dueLabel: string;
+  price: number;
+  revisionsLeft: string;
+  briefId?: string;
+  briefTitle?: string;
+  briefGoals?: string;
+  attachments?: string[];
+  createdAt?: string;
+}
+
+export interface ChatOffer {
+  id: string;
+  title: string;
+  price: number;
+  deliveryDays: number;
+  accepted?: boolean;
+  orderId?: string;
+}
+
+export interface ChatLinkedBrief {
+  id: string;
+  title: string;
+  openCount: number;
+}
+
+export interface ChatMessage {
+  id: string;
+  sender: "me" | "them";
+  text: string;
+  time: string;
+  attachment?: { name: string; size: string };
+  offer?: ChatOffer;
+  linkedBrief?: ChatLinkedBrief;
+}
+
+export interface ConversationThread {
+  id: string;
+  name: string;
+  avatar: string;
+  statusText: string;
+  lastTimestamp: string;
+  preview: string;
+  unread: boolean;
+  orderId?: string;
+  serviceId?: string;
+  messages: ChatMessage[];
+}
+
+export interface TalentMatch {
+  service: ServiceItem;
+  score: number;
+  reasons: string[];
+}
+
+// --- Marketplace Zod Schemas ---
+
+export const CreateOrderRequestSchema = z.object({
+  serviceId: z.string().min(1),
+  tierKey: z.enum(TIER_KEYS),
+  title: z.string().trim().min(2).max(160),
+  briefId: z.string().optional(),
+  briefTitle: z.string().optional(),
+  briefGoals: z.string().max(4000).optional(),
+  attachments: z.array(z.string().max(200)).max(20).optional(),
+  asDraft: z.boolean().optional(),
+});
+
+export const UpdateOrderRequestSchema = z.object({
+  action: z.enum(["approve", "request_revision", "update_draft"]),
+  note: z.string().max(1000).optional(),
+  title: z.string().trim().min(2).max(160).optional(),
+  briefGoals: z.string().max(4000).optional(),
+});
+
+export const CreateThreadRequestSchema = z.object({
+  sellerName: z.string().trim().min(1),
+  sellerAvatar: z.string().optional(),
+  serviceId: z.string().optional(),
+  initialMessage: z.string().max(2000).optional(),
+});
+
+export const AppendMessageRequestSchema = z.object({
+  text: z.string().trim().min(1).max(4000),
+  attachment: z
+    .object({ name: z.string().min(1).max(200), size: z.string().min(1).max(40) })
+    .optional(),
+  offer: z
+    .object({
+      title: z.string().trim().min(2).max(140),
+      price: z.number().positive().max(1000000),
+      deliveryDays: z.number().int().min(1).max(365),
+    })
+    .optional(),
+  linkedBrief: z
+    .object({
+      id: z.string().min(1),
+      title: z.string().min(1).max(160),
+      openCount: z.number().int().min(0),
+    })
+    .optional(),
+});
+
+export const AcceptOfferRequestSchema = z.object({
+  messageId: z.string().min(1),
+});
+
+export const ShareCreateRequestSchema = z.object({
+  kind: ShareKindSchema,
+  brief: BriefSchema,
+});
+
+export const SuggestTalentRequestSchema = z.object({
+  brief: BriefSchema,
+});
