@@ -50,6 +50,11 @@ function sanitizeBriefForShare(brief: Brief): Brief {
     linkedThreadId: brief.linkedThreadId,
     clientName: brief.clientName,
     doerName: brief.doerName,
+    ownerId: brief.ownerId,
+    ownerRole: brief.ownerRole,
+    giverId: brief.giverId,
+    assignedDoerId: brief.assignedDoerId,
+    visibility: brief.visibility,
     isPublished: brief.isPublished,
     proposal: brief.proposal
       ? {

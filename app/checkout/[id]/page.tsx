@@ -1,4 +1,5 @@
 import React, { Suspense } from "react";
+import { AuthGuard } from "@/components/nav/AuthGuard";
 import CheckoutClient from "./CheckoutClient";
 
 export default function CheckoutPage() {
@@ -10,7 +11,9 @@ export default function CheckoutPage() {
         </div>
       }
     >
-      <CheckoutClient />
+      <AuthGuard>
+        <CheckoutClient />
+      </AuthGuard>
     </Suspense>
   );
 }

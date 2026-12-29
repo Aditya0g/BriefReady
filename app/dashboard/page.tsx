@@ -9,6 +9,7 @@ import {
   ChevronRight,
   ClipboardEdit,
   Compass,
+  Eye,
   Link2,
   Loader2,
   Pencil,
@@ -35,6 +36,7 @@ import {
 } from "@/lib/types";
 
 type FilterCategory = "All" | Category;
+type ScopeFilter = "all" | "mine" | "others";
 
 function DashboardContent() {
   const router = useRouter();
@@ -53,6 +55,7 @@ function DashboardContent() {
 
   const [search, setSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState<FilterCategory>("All");
+  const [scopeFilter, setScopeFilter] = useState<ScopeFilter>("all");
 
   const [sheetOpen, setSheetOpen] = useState(false);
   const [customTitle, setCustomTitle] = useState("");
@@ -77,11 +80,36 @@ function DashboardContent() {
   } | null>(null);
   const [matchBrief, setMatchBrief] = useState<Brief | null>(null);
 
+  const isOwnBrief = (b: Brief) =>
+    Boolean(
+      session &&
+        (b.ownerId === session.id ||
+          (b.giverId === session.id && role === "giver") ||
+          (b.assignedDoerId === session.id && role === "doer"))
+    );
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return briefs.filter((b) => {
       const catOk = categoryFilter === "All" || b.category === categoryFilter;
       if (!catOk) return false;
+
+      if (scopeFilter === "mine") {
+        const mine =
+          Boolean(session) &&
+          (b.ownerId === session?.id ||
+            (role === "giver" && b.giverId === session?.id) ||
+            (role === "doer" && b.assignedDoerId === session?.id));
+        if (!mine) return false;
+      } else if (scopeFilter === "others") {
+        const isMine =
+          Boolean(session) &&
+          (b.ownerId === session?.id ||
+            (role === "giver" && b.giverId === session?.id) ||
+            (role === "doer" && b.assignedDoerId === session?.id));
+        if (isMine) return false;
+      }
+
       if (!q) return true;
       return (
         b.title.toLowerCase().includes(q) ||
@@ -91,7 +119,7 @@ function DashboardContent() {
         (b.doerName ?? "").toLowerCase().includes(q)
       );
     });
-  }, [briefs, search, categoryFilter]);
+  }, [briefs, search, categoryFilter, scopeFilter, session, role]);
 
   const totalOpenQuestions = useMemo(
     () => briefs.reduce((sum, b) => sum + countBlockingOpen(b.items), 0),
@@ -149,8 +177,12 @@ function DashboardContent() {
         replies: [],
         analyzedBy: data.analyzedBy,
         roleOrigin: role,
+        ownerId: session?.id,
+        ownerRole: role,
+        giverId: role === "giver" ? session?.id : undefined,
+        visibility: role === "giver" ? "shared" : "private",
         clientName: resolvedClient,
-        isPublished: true,
+        isPublished: role === "giver",
         handoffStage:
           countBlockingOpen(data.items) === 0 ? "aligned" : "draft_request",
         createdAt: now,
@@ -248,21 +280,41 @@ function DashboardContent() {
         </div>
       </div>
 
-      {/* Filter toolbar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="relative flex-1 max-w-[300px]">
-          <Search
-            className="w-4 h-4 text-[var(--label-3)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-            aria-hidden="true"
+      {/* Scope + Filter toolbar */}
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <SegmentedControl<ScopeFilter>
+            ariaLabel="Filter by ownership"
+            value={scopeFilter}
+            onChange={setScopeFilter}
+            options={
+              isGiver
+                ? [
+                    { value: "all", label: "All Projects" },
+                    { value: "mine", label: "My Requests" },
+                    { value: "others", label: "Community" },
+                  ]
+                : [
+                    { value: "all", label: "All Briefs" },
+                    { value: "others", label: "Open Briefs" },
+                    { value: "mine", label: "My Work" },
+                  ]
+            }
           />
-          <Input
-            type="search"
-            aria-label="Search briefs"
-            placeholder="Search…"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="pl-9 min-h-[40px] sm:min-h-[36px] text-[14px]"
-          />
+          <div className="relative flex-1 min-w-[200px] max-w-[300px]">
+            <Search
+              className="w-4 h-4 text-[var(--label-3)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+              aria-hidden="true"
+            />
+            <Input
+              type="search"
+              aria-label="Search briefs"
+              placeholder="Search…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="pl-9 min-h-[40px] sm:min-h-[36px] text-[14px]"
+            />
+          </div>
         </div>
 
         <div className="hidden sm:block">
@@ -329,6 +381,17 @@ function DashboardContent() {
                 ? orders.find((o) => o.id === brief.linkedOrderId)
                 : undefined) ?? orders.find((o) => o.briefId === brief.id);
 
+            const canManage = isOwnBrief(brief) && !brief.isDemo;
+            const isOtherGiverPost =
+              isGiver &&
+              Boolean(brief.giverId) &&
+              brief.giverId !== session?.id;
+            const isAssignedElsewhere =
+              !isGiver &&
+              Boolean(brief.assignedDoerId) &&
+              brief.assignedDoerId !== session?.id;
+            const showViewOnly = isOtherGiverPost || isAssignedElsewhere;
+
             return (
               <li
                 key={brief.id}
@@ -349,6 +412,12 @@ function DashboardContent() {
                       {brief.clientName && (
                         <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-[var(--surface-2)] border border-[var(--separator)] text-[var(--label-2)] shrink-0">
                           From {brief.clientName}
+                        </span>
+                      )}
+                      {showViewOnly && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-[var(--surface-inset)] text-[var(--label-2)] shrink-0">
+                          <Eye className="w-3 h-3" aria-hidden="true" />
+                          View only
                         </span>
                       )}
                       {linkedOrder ? (
@@ -418,7 +487,7 @@ function DashboardContent() {
                   </div>
                 </Link>
 
-                {isGiver && (
+                {isGiver && canManage && (
                   <button
                     type="button"
                     onClick={() => setMatchBrief(brief)}
@@ -430,30 +499,34 @@ function DashboardContent() {
                   </button>
                 )}
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRenameTarget(brief);
-                    setRenameValue(brief.title);
-                  }}
-                  aria-label={`Rename ${brief.title}`}
-                  title="Rename"
-                  className="min-w-[34px] min-h-[34px] rounded-full inline-flex items-center justify-center text-[var(--label-3)] hover:text-[var(--accent)] hover:bg-[var(--accent)]/10 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 transition-hig cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-                >
-                  <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
-                </button>
+                {canManage && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRenameTarget(brief);
+                        setRenameValue(brief.title);
+                      }}
+                      aria-label={`Rename ${brief.title}`}
+                      title="Rename"
+                      className="min-w-[34px] min-h-[34px] rounded-full inline-flex items-center justify-center text-[var(--label-3)] hover:text-[var(--accent)] hover:bg-[var(--accent)]/10 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 transition-hig cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                    >
+                      <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
 
-                <button
-                  type="button"
-                  onClick={() =>
-                    setPendingDelete({ brief, index: originalIndex })
-                  }
-                  aria-label={`Delete ${brief.title}`}
-                  title="Delete"
-                  className="min-w-[34px] min-h-[34px] rounded-full inline-flex items-center justify-center text-[var(--label-3)] hover:text-[var(--status-review-fg)] hover:bg-[var(--status-review-bg)] sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 transition-hig cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-                >
-                  <Trash2 className="w-4 h-4" aria-hidden="true" />
-                </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPendingDelete({ brief, index: originalIndex })
+                      }
+                      aria-label={`Delete ${brief.title}`}
+                      title="Delete"
+                      className="min-w-[34px] min-h-[34px] rounded-full inline-flex items-center justify-center text-[var(--label-3)] hover:text-[var(--status-review-fg)] hover:bg-[var(--status-review-bg)] sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 transition-hig cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                    >
+                      <Trash2 className="w-4 h-4" aria-hidden="true" />
+                    </button>
+                  </>
+                )}
               </li>
             );
           })}

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { Suspense, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -18,6 +18,7 @@ import { Textarea } from "@/components/ui/Input";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { Sheet } from "@/components/ui/Sheet";
 import { SmartImage } from "@/components/ui/SmartImage";
+import { AuthGuard } from "@/components/nav/AuthGuard";
 import { SubmitDeliverySheet } from "@/components/workspace/SubmitDeliverySheet";
 import type { MarketplaceOrder, OrderStatus } from "@/lib/types";
 
@@ -57,7 +58,7 @@ function statusStyles(status: OrderStatus): {
   }
 }
 
-export default function OrdersPage() {
+function OrdersContent() {
   const router = useRouter();
   const { role, orders, threads, updateOrderStatus, openSellerChat, showToast } =
     useApp();
@@ -408,5 +409,21 @@ export default function OrdersPage() {
         />
       )}
     </div>
+  );
+}
+
+export default function OrdersPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="max-w-[1040px] mx-auto px-6 py-12 text-[var(--label-3)] text-[14px]">
+          Loading…
+        </div>
+      }
+    >
+      <AuthGuard>
+        <OrdersContent />
+      </AuthGuard>
+    </Suspense>
   );
 }

@@ -1,11 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
-import { ReplyThreadRequestSchema, type UserRole } from "@/lib/types";
+import { getRequestUser } from "@/lib/auth";
 import {
-  dbAppendCounterpartyReply,
-  dbGetBrief,
-  dbGetOrder,
+  dbAppendSpecialistReplyForUser,
+  dbGetBriefRaw,
+  dbGetOrderForUser,
+  dbGetRevision,
   dbGetService,
-  dbGetThread,
+  dbGetThreadForUser,
 } from "@/lib/serverDb";
 import { generateSpecialistReply } from "@/lib/specialistResponder";
 
@@ -13,61 +14,58 @@ export async function POST(
   request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
-  const { id } = await context.params;
-  let parsedBody: { senderRole?: UserRole; threadSnapshot?: Parameters<typeof dbGetThread>[1] } = {};
   try {
-    const raw = await request.text();
-    if (raw.trim()) {
-      const parsed = ReplyThreadRequestSchema.safeParse(JSON.parse(raw));
-      if (parsed.success) {
-        parsedBody = parsed.data;
-      }
+    const user = getRequestUser(request);
+    if (!user) {
+      return NextResponse.json({ error: "Sign in required." }, { status: 401 });
     }
-  } catch {
-    // Allow empty body POST
+    const { id } = await context.params;
+    const thread = dbGetThreadForUser(id, user);
+    if (!thread) {
+      return NextResponse.json({ error: "Thread not found." }, { status: 404 });
+    }
+
+    // Human-to-human direct chats never generate fake AI auto-replies
+    if (!thread.isSpecialist) {
+      return NextResponse.json({
+        thread,
+        skipped: true,
+        rev: dbGetRevision(),
+      });
+    }
+
+    const lastMessage = thread.messages[thread.messages.length - 1];
+    if (!lastMessage) {
+      return NextResponse.json({ thread, rev: dbGetRevision() });
+    }
+
+    const service = thread.serviceId ? dbGetService(thread.serviceId) : null;
+    const linkedOrder = thread.orderId ? dbGetOrderForUser(thread.orderId, user) : null;
+    const briefId =
+      lastMessage.linkedBrief?.id ?? thread.briefId ?? linkedOrder?.briefId;
+    const linkedBrief = briefId ? dbGetBriefRaw(briefId) : null;
+
+    const headerKey = request.headers.get("x-gemini-key")?.trim();
+    const envKey = process.env.GEMINI_API_KEY?.trim();
+    const apiKey = headerKey || envKey || "";
+
+    const reply = await generateSpecialistReply({
+      thread,
+      lastMessage,
+      service,
+      linkedBrief,
+      linkedOrder,
+      responderRole: "doer",
+      apiKey,
+    });
+
+    const updated = dbAppendSpecialistReplyForUser(thread.id, reply, user);
+    return NextResponse.json({
+      thread: updated ?? thread,
+      rev: dbGetRevision(),
+    });
+  } catch (err) {
+    console.error("POST /api/threads/[id]/reply error:", err);
+    return NextResponse.json({ error: "Could not generate reply." }, { status: 500 });
   }
-
-  const thread = dbGetThread(id, parsedBody.threadSnapshot);
-  if (!thread) {
-    return NextResponse.json({ error: "Thread not found." }, { status: 404 });
-  }
-
-  const lastMessage = thread.messages[thread.messages.length - 1];
-  if (!lastMessage) {
-    return NextResponse.json({ thread });
-  }
-
-  const senderRole: UserRole =
-    parsedBody.senderRole ??
-    lastMessage.senderRole ??
-    (lastMessage.sender === "me" ? "giver" : "doer");
-  const responderRole: UserRole = senderRole === "doer" ? "giver" : "doer";
-
-  const service = thread.serviceId ? dbGetService(thread.serviceId) : null;
-  const linkedOrder = thread.orderId ? dbGetOrder(thread.orderId) : null;
-  const briefId =
-    lastMessage.linkedBrief?.id ?? thread.briefId ?? linkedOrder?.briefId;
-  const linkedBrief = briefId ? dbGetBrief(briefId) : null;
-
-  const headerKey = request.headers.get("x-gemini-key")?.trim();
-  const envKey = process.env.GEMINI_API_KEY?.trim();
-  const apiKey = headerKey || envKey || "";
-
-  const reply = await generateSpecialistReply({
-    thread,
-    lastMessage,
-    service,
-    linkedBrief,
-    linkedOrder,
-    responderRole,
-    apiKey,
-  });
-
-  const updated = dbAppendCounterpartyReply(
-    thread.id,
-    reply,
-    responderRole,
-    parsedBody.threadSnapshot
-  );
-  return NextResponse.json({ thread: updated });
 }

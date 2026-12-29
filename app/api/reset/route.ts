@@ -1,13 +1,20 @@
-import { NextResponse } from "next/server";
-import { dbResetAll } from "@/lib/serverDb";
+import { NextRequest, NextResponse } from "next/server";
+import { getRequestUser } from "@/lib/auth";
+import { dbResetUserData } from "@/lib/serverDb";
 
-export async function POST() {
-  const state = dbResetAll();
-  return NextResponse.json({
-    ok: true,
-    briefs: state.briefs,
-    services: state.services,
-    orders: state.orders,
-    threads: state.threads,
-  });
+export async function POST(request: NextRequest) {
+  try {
+    const user = getRequestUser(request);
+    if (!user) {
+      return NextResponse.json({ error: "Sign in required." }, { status: 401 });
+    }
+    const result = dbResetUserData(user);
+    return NextResponse.json({
+      ok: true,
+      ...result,
+    });
+  } catch (err) {
+    console.error("POST /api/reset error:", err);
+    return NextResponse.json({ error: "Could not reset data." }, { status: 500 });
+  }
 }

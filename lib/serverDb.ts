@@ -5,6 +5,7 @@ import crypto from "node:crypto";
 import { createSeedBriefs } from "./seed";
 import { SEED_ORDERS, SEED_SERVICES, SEED_THREADS } from "./marketplaceSeed";
 import { ASSETS } from "./assets";
+import { hashPasswordServer, verifyPasswordServer } from "./auth";
 import {
   buildMilestonesFromBrief,
   countBlockingOpen,
@@ -20,10 +21,23 @@ import {
   type SharePayload,
   type TierKey,
   type UserRole,
+  type UserSession,
 } from "./types";
 
+export interface ServerUserRecord {
+  id: string;
+  email: string;
+  name: string;
+  role: UserRole;
+  salt: string;
+  passwordHash: string;
+  createdAt: string;
+}
+
 interface DatabaseState {
-  version: 2;
+  version: 3;
+  revision: number;
+  users: ServerUserRecord[];
   briefs: Brief[];
   services: ServiceItem[];
   orders: MarketplaceOrder[];
@@ -37,6 +51,9 @@ export interface ThreadSnapshotInput {
   avatar?: string;
   clientName?: string;
   clientAvatar?: string;
+  giverId?: string;
+  doerId?: string;
+  participantIds?: string[];
   statusText?: string;
   isSpecialist?: boolean;
   orderId?: string;
@@ -45,106 +62,130 @@ export interface ThreadSnapshotInput {
 }
 
 const globalForDb = globalThis as unknown as {
-  __briefReadyDbV2?: DatabaseState;
-  __briefReadyDbPath?: string;
+  __briefReadyDbV3?: DatabaseState;
+  __briefReadyDbPathV3?: string;
+  __briefReadyDbMtimeV3?: number;
+  __briefReadyWriteSeq?: number;
 };
 
 function createInitialDb(): DatabaseState {
   return {
-    version: 2,
-    briefs: createSeedBriefs(),
+    version: 3,
+    revision: 1,
+    users: [],
+    briefs: createSeedBriefs().map((b) => ({
+      ...b,
+      isDemo: true,
+      ownerId: "demo-system",
+      ownerRole: "giver",
+      giverId: "demo-system",
+      visibility: "shared",
+    })),
     services: SEED_SERVICES,
-    orders: SEED_ORDERS,
-    threads: SEED_THREADS,
+    orders: SEED_ORDERS.map((o) => ({ ...o, isDemo: true })),
+    threads: SEED_THREADS.map((t) => ({ ...t, isDemo: true, participantIds: [] })),
     shares: {},
   };
 }
 
-function resolveWritableDbPath(): string | null {
-  if (globalForDb.__briefReadyDbPath) {
-    return globalForDb.__briefReadyDbPath;
+function resolveDbPath(): string | null {
+  if (globalForDb.__briefReadyDbPathV3) {
+    return globalForDb.__briefReadyDbPathV3;
   }
 
-  const candidates = [
-    path.join(process.cwd(), ".data", "db.json"),
-    path.join(os.tmpdir(), "briefready-db-v2.json"),
-  ];
-
-  for (const candidate of candidates) {
-    try {
-      const dir = path.dirname(candidate);
-      fs.mkdirSync(dir, { recursive: true });
-      fs.accessSync(dir, fs.constants.W_OK);
-      globalForDb.__briefReadyDbPath = candidate;
-      return candidate;
-    } catch {
-      // Try next writable location (e.g. /tmp on read-only serverless FS)
-    }
+  const dataDir =
+    process.env.BRIEFREADY_DATA_DIR?.trim() ||
+    path.join(os.tmpdir(), "briefready-data");
+  const candidate = path.join(dataDir, "db-v3.json");
+  try {
+    fs.mkdirSync(path.dirname(candidate), { recursive: true });
+    fs.accessSync(path.dirname(candidate), fs.constants.W_OK);
+    globalForDb.__briefReadyDbPathV3 = candidate;
+    return candidate;
+  } catch {
+    return null;
   }
-  return null;
 }
 
 function readDb(): DatabaseState {
-  const dbPath = resolveWritableDbPath();
+  const dbPath = resolveDbPath();
 
   if (dbPath) {
     try {
       if (fs.existsSync(/*turbopackIgnore: true*/ dbPath)) {
+        const stat = fs.statSync(/*turbopackIgnore: true*/ dbPath);
+        if (
+          globalForDb.__briefReadyDbV3 &&
+          globalForDb.__briefReadyDbMtimeV3 === stat.mtimeMs
+        ) {
+          return globalForDb.__briefReadyDbV3;
+        }
         const raw = fs.readFileSync(/*turbopackIgnore: true*/ dbPath, "utf-8");
         const parsed = JSON.parse(raw) as Partial<DatabaseState>;
         if (
           parsed &&
           typeof parsed === "object" &&
-          parsed.version === 2 &&
+          parsed.version === 3 &&
           Array.isArray(parsed.briefs)
         ) {
           const state: DatabaseState = {
-            version: 2,
+            version: 3,
+            revision: typeof parsed.revision === "number" ? parsed.revision : 1,
+            users: Array.isArray(parsed.users) ? parsed.users : [],
             briefs: parsed.briefs,
             services: Array.isArray(parsed.services)
               ? parsed.services
               : SEED_SERVICES,
-            orders: Array.isArray(parsed.orders) ? parsed.orders : SEED_ORDERS,
-            threads: Array.isArray(parsed.threads)
-              ? parsed.threads
-              : SEED_THREADS,
+            orders: Array.isArray(parsed.orders) ? parsed.orders : [],
+            threads: Array.isArray(parsed.threads) ? parsed.threads : [],
             shares:
               parsed.shares && typeof parsed.shares === "object"
                 ? parsed.shares
                 : {},
           };
-          globalForDb.__briefReadyDbV2 = state;
+          globalForDb.__briefReadyDbV3 = state;
+          globalForDb.__briefReadyDbMtimeV3 = stat.mtimeMs;
           return state;
         }
       }
     } catch {
-      // Fall back to in-memory cache or initial seed below
+      // Fall back to cached in-memory state
     }
   }
 
-  if (globalForDb.__briefReadyDbV2) {
-    return globalForDb.__briefReadyDbV2;
+  if (globalForDb.__briefReadyDbV3) {
+    return globalForDb.__briefReadyDbV3;
   }
 
   const initial = createInitialDb();
-  globalForDb.__briefReadyDbV2 = initial;
+  globalForDb.__briefReadyDbV3 = initial;
   writeDb(initial);
   return initial;
 }
 
 function writeDb(state: DatabaseState): void {
-  globalForDb.__briefReadyDbV2 = state;
-  const dbPath = resolveWritableDbPath();
+  state.revision = (state.revision || 0) + 1;
+  globalForDb.__briefReadyDbV3 = state;
+
+  const dbPath = resolveDbPath();
   if (!dbPath) return;
 
   try {
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });
-    const tmpPath = `${dbPath}.${process.pid}.${Date.now()}.tmp`;
-    fs.writeFileSync(tmpPath, JSON.stringify(state, null, 2), "utf-8");
+    const seq = (globalForDb.__briefReadyWriteSeq ?? 0) + 1;
+    globalForDb.__briefReadyWriteSeq = seq;
+    const tmpPath = `${dbPath}.${process.pid}.${Date.now()}.${seq}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(state), "utf-8");
     fs.renameSync(tmpPath, dbPath);
+    const stat = fs.statSync(/*turbopackIgnore: true*/ dbPath);
+    globalForDb.__briefReadyDbMtimeV3 = stat.mtimeMs;
   } catch {
-    // Keep live state in globalThis.__briefReadyDbV2 if filesystem is read-only
+    // Keep live state in globalThis.__briefReadyDbV3 if disk write fails
   }
+}
+
+export function dbGetRevision(): number {
+  return readDb().revision;
 }
 
 function formatNowTime(): string {
@@ -163,129 +204,259 @@ function genShareCode(): string {
   return `br_${crypto.randomBytes(5).toString("hex").slice(0, 8)}`;
 }
 
-function findOrCreateThread(
-  db: DatabaseState,
-  opts: {
-    briefId?: string;
-    orderId?: string;
-    serviceId?: string;
-    sellerName: string;
-    sellerAvatar?: string;
-    clientName?: string;
-    clientAvatar?: string;
-    isSpecialist?: boolean;
-  }
-): ConversationThread {
-  let thread: ConversationThread | undefined;
+// --- Users & Auth ---
 
-  if (opts.briefId) {
-    thread = db.threads.find((t) => t.briefId === opts.briefId);
-  }
-  if (!thread && opts.orderId) {
-    thread = db.threads.find((t) => t.orderId === opts.orderId);
-  }
-  if (!thread && opts.isSpecialist !== false) {
-    thread = db.threads.find(
-      (t) =>
-        t.isSpecialist !== false &&
-        t.name.toLowerCase() === opts.sellerName.toLowerCase()
-    );
-  }
-
-  if (thread) {
-    if (opts.orderId) thread.orderId = opts.orderId;
-    if (opts.briefId && !thread.briefId) thread.briefId = opts.briefId;
-    if (opts.serviceId && !thread.serviceId) thread.serviceId = opts.serviceId;
-    if (opts.clientName && !thread.clientName) thread.clientName = opts.clientName;
-    return thread;
-  }
-
-  const matchedService = opts.serviceId
-    ? db.services.find((s) => s.id === opts.serviceId)
-    : db.services.find(
-        (s) => s.sellerName.toLowerCase() === opts.sellerName.toLowerCase()
-      );
-
-  const created: ConversationThread = {
-    id: `thread-${(opts.briefId || opts.sellerName)
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .slice(0, 28)}-${Date.now().toString(36).slice(-4)}`,
-    name: opts.sellerName || "Assigned Doer",
-    avatar: opts.sellerAvatar || matchedService?.sellerAvatar || ASSETS.avatarLiam,
-    clientName: opts.clientName || "Client",
-    clientAvatar: opts.clientAvatar || ASSETS.avatarClient,
-    statusText: matchedService
-      ? `Online · Typically replies in ${matchedService.sellerResponseTime}`
-      : "Brief project thread",
-    lastTimestamp: "Just now",
-    preview: "New conversation",
-    unread: false,
-    unreadBy: null,
-    isSpecialist: opts.isSpecialist ?? Boolean(matchedService),
-    orderId: opts.orderId,
-    serviceId: matchedService?.id ?? opts.serviceId,
-    briefId: opts.briefId,
-    messages: [],
-  };
-
-  db.threads.unshift(created);
-  return created;
+export function dbGetUserById(id: string): ServerUserRecord | null {
+  const db = readDb();
+  return db.users.find((u) => u.id === id) ?? null;
 }
 
-function ensureThreadExists(
-  db: DatabaseState,
-  threadId: string,
-  snapshot?: ThreadSnapshotInput
-): ConversationThread {
-  const existing = db.threads.find((t) => t.id === threadId);
-  if (existing) return existing;
-
-  const created: ConversationThread = {
-    id: threadId,
-    name: snapshot?.name?.trim() || "Assigned Doer",
-    avatar: snapshot?.avatar || ASSETS.avatarMaya,
-    clientName: snapshot?.clientName?.trim() || "Client",
-    clientAvatar: snapshot?.clientAvatar || ASSETS.avatarClient,
-    statusText: snapshot?.statusText || "Online",
-    lastTimestamp: "Just now",
-    preview: "New conversation",
-    unread: false,
-    unreadBy: null,
-    isSpecialist: snapshot?.isSpecialist ?? true,
-    orderId: snapshot?.orderId,
-    serviceId: snapshot?.serviceId,
-    briefId: snapshot?.briefId,
-    messages: [],
+export function dbRegisterUser(input: {
+  name: string;
+  email: string;
+  password: string;
+  role: UserRole;
+}):
+  | { ok: true; session: UserSession }
+  | { ok: false; status: number; error: string } {
+  const db = readDb();
+  const email = input.email.trim().toLowerCase();
+  if (db.users.some((u) => u.email === email)) {
+    return {
+      ok: false,
+      status: 409,
+      error: "An account with this email already exists.",
+    };
+  }
+  const { salt, hash } = hashPasswordServer(input.password);
+  const record: ServerUserRecord = {
+    id: `usr-${crypto.randomBytes(6).toString("hex")}`,
+    email,
+    name: input.name.trim(),
+    role: input.role,
+    salt,
+    passwordHash: hash,
+    createdAt: new Date().toISOString(),
   };
+  db.users.push(record);
+  writeDb(db);
 
-  db.threads.unshift(created);
-  return created;
+  return {
+    ok: true,
+    session: {
+      id: record.id,
+      email: record.email,
+      name: record.name,
+      role: record.role,
+      isGuest: false,
+      signedInAt: record.createdAt,
+    },
+  };
+}
+
+export function dbAuthenticateUser(
+  emailInput: string,
+  password: string
+): { ok: true; session: UserSession } | { ok: false; error: string } {
+  const db = readDb();
+  const email = emailInput.trim().toLowerCase();
+  const found = db.users.find((u) => u.email === email);
+  if (!found || !verifyPasswordServer(password, found.salt, found.passwordHash)) {
+    return { ok: false, error: "Incorrect email or password." };
+  }
+  return {
+    ok: true,
+    session: {
+      id: found.id,
+      email: found.email,
+      name: found.name,
+      role: found.role,
+      isGuest: false,
+      signedInAt: new Date().toISOString(),
+    },
+  };
+}
+
+// --- Access Control Helpers ---
+
+export function canUserViewBrief(brief: Brief, user: UserSession): boolean {
+  if (
+    brief.ownerId === user.id ||
+    brief.giverId === user.id ||
+    brief.assignedDoerId === user.id
+  ) {
+    return true;
+  }
+  if (!brief.isDemo && (brief.visibility === "shared" || brief.isPublished)) {
+    return true;
+  }
+  if (user.isGuest && brief.isDemo) {
+    return true;
+  }
+  return false;
+}
+
+export function canUserEditBrief(brief: Brief, user: UserSession): boolean {
+  if (brief.isDemo) {
+    return user.isGuest;
+  }
+  if (brief.ownerRole === "giver" || (brief.giverId && brief.ownerId === brief.giverId)) {
+    if (brief.giverId === user.id) return true;
+    if (brief.assignedDoerId && brief.assignedDoerId === user.id) return true;
+    return false;
+  }
+  // Doer-originated private or shared brief
+  if (brief.ownerId === user.id) return true;
+  if (brief.giverId && brief.giverId === user.id) return true;
+  return false;
+}
+
+export function canUserDeleteBrief(brief: Brief, user: UserSession): boolean {
+  if (brief.isDemo) return false;
+  return brief.ownerId === user.id || brief.giverId === user.id;
+}
+
+export function canUserAccessThread(
+  thread: ConversationThread,
+  user: UserSession
+): boolean {
+  if (thread.isDemo) return false;
+  if (Array.isArray(thread.participantIds) && thread.participantIds.length > 0) {
+    return thread.participantIds.includes(user.id);
+  }
+  return thread.giverId === user.id || thread.doerId === user.id;
+}
+
+export function canUserAccessOrder(
+  order: MarketplaceOrder,
+  user: UserSession
+): boolean {
+  if (order.isDemo) return false;
+  return order.giverId === user.id || order.doerId === user.id;
+}
+
+function sanitizeBriefForViewer(
+  db: DatabaseState,
+  brief: Brief,
+  user: UserSession
+): Brief {
+  let linkedThreadId = brief.linkedThreadId;
+  if (linkedThreadId) {
+    const t = db.threads.find((item) => item.id === linkedThreadId);
+    if (!t || !canUserAccessThread(t, user)) {
+      linkedThreadId = undefined;
+    }
+  }
+
+  let linkedOrderId = brief.linkedOrderId;
+  if (linkedOrderId) {
+    const o = db.orders.find((item) => item.id === linkedOrderId);
+    if (!o || !canUserAccessOrder(o, user)) {
+      linkedOrderId = undefined;
+    }
+  }
+
+  let proposal = brief.proposal;
+  if (proposal) {
+    const allowedProposal =
+      brief.giverId === user.id ||
+      brief.ownerId === user.id ||
+      proposal.doerId === user.id;
+    if (!allowedProposal) {
+      proposal = undefined;
+    }
+  }
+
+  return {
+    ...brief,
+    linkedThreadId,
+    linkedOrderId,
+    proposal,
+  };
 }
 
 // --- Briefs ---
 
-export function dbListBriefs(): Brief[] {
+export function dbListBriefsForUser(user: UserSession): Brief[] {
   const db = readDb();
-  return [...db.briefs].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  return db.briefs
+    .filter((b) => canUserViewBrief(b, user))
+    .map((b) => sanitizeBriefForViewer(db, b, user))
+    .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
 }
 
-export function dbGetBrief(id: string): Brief | null {
+export function dbGetBriefForUser(
+  id: string,
+  user: UserSession
+): { ok: true; brief: Brief } | { ok: false; status: number; error: string } {
+  const db = readDb();
+  const brief = db.briefs.find((b) => b.id === id);
+  if (!brief) {
+    return { ok: false, status: 404, error: "Brief not found." };
+  }
+  if (!canUserViewBrief(brief, user)) {
+    return { ok: false, status: 403, error: "You do not have access to this brief." };
+  }
+  return { ok: true, brief: sanitizeBriefForViewer(db, brief, user) };
+}
+
+export function dbGetBriefRaw(id: string): Brief | null {
   const db = readDb();
   return db.briefs.find((b) => b.id === id) ?? null;
 }
 
-export function dbUpsertBrief(brief: Brief): Brief {
+export function dbUpsertBriefForUser(
+  brief: Brief,
+  user: UserSession
+): { ok: true; brief: Brief } | { ok: false; status: number; error: string } {
   const db = readDb();
   const idx = db.briefs.findIndex((b) => b.id === brief.id);
   const existing = idx >= 0 ? db.briefs[idx] : undefined;
+
+  if (existing && !canUserEditBrief(existing, user)) {
+    return {
+      ok: false,
+      status: 403,
+      error: "View only — only the project owner or assigned doer can edit this brief.",
+    };
+  }
+
+  const now = new Date().toISOString();
+  const isNew = !existing;
+  const ownerId = existing?.ownerId ?? brief.ownerId ?? user.id;
+  const ownerRole: UserRole =
+    existing?.ownerRole ?? brief.ownerRole ?? brief.roleOrigin ?? user.role;
+  const giverId =
+    existing?.giverId ??
+    (ownerRole === "giver" ? ownerId : brief.giverId);
+  const visibility: "shared" | "private" =
+    existing?.visibility ??
+    brief.visibility ??
+    (ownerRole === "giver" || brief.isPublished ? "shared" : "private");
+
+  // Prevent non-owners from overwriting ownership or assigning themselves
+  const assignedDoerId =
+    existing?.giverId === user.id || isNew
+      ? brief.assignedDoerId ?? existing?.assignedDoerId
+      : existing?.assignedDoerId;
+
   const next: Brief = {
     ...brief,
-    linkedOrderId: brief.linkedOrderId ?? existing?.linkedOrderId,
-    linkedThreadId: brief.linkedThreadId ?? existing?.linkedThreadId,
-    clientName: brief.clientName ?? existing?.clientName,
-    doerName: brief.doerName ?? existing?.doerName,
-    isPublished: brief.isPublished ?? existing?.isPublished,
+    ownerId,
+    ownerRole,
+    giverId,
+    assignedDoerId,
+    visibility,
+    isDemo: existing?.isDemo ?? false,
+    isPublished: visibility === "shared" || Boolean(brief.isPublished ?? existing?.isPublished),
+    roleOrigin: existing?.roleOrigin ?? brief.roleOrigin ?? ownerRole,
+    linkedOrderId: existing?.linkedOrderId ?? brief.linkedOrderId,
+    linkedThreadId: existing?.linkedThreadId ?? brief.linkedThreadId,
+    clientName:
+      existing?.clientName ??
+      brief.clientName ??
+      (ownerRole === "giver" && !user.isGuest ? user.name : undefined),
+    doerName: existing?.doerName ?? brief.doerName,
     proposal:
       brief.proposal && existing?.proposal
         ? brief.proposal.status !== "pending" &&
@@ -295,24 +466,37 @@ export function dbUpsertBrief(brief: Brief): Brief {
             ? brief.proposal
             : existing.proposal
         : brief.proposal ?? existing?.proposal,
-    updatedAt: brief.updatedAt || new Date().toISOString(),
+    updatedAt: now,
   };
+
   if (idx >= 0) {
     db.briefs[idx] = next;
   } else {
     db.briefs.unshift(next);
   }
   writeDb(db);
-  return next;
+  return { ok: true, brief: sanitizeBriefForViewer(db, next, user) };
 }
 
-export function dbDeleteBrief(id: string): boolean {
+export function dbDeleteBriefForUser(
+  id: string,
+  user: UserSession
+): { ok: true } | { ok: false; status: number; error: string } {
   const db = readDb();
-  const before = db.briefs.length;
+  const existing = db.briefs.find((b) => b.id === id);
+  if (!existing) {
+    return { ok: false, status: 404, error: "Brief not found." };
+  }
+  if (!canUserDeleteBrief(existing, user)) {
+    return {
+      ok: false,
+      status: 403,
+      error: "Only the owner can delete this brief.",
+    };
+  }
   db.briefs = db.briefs.filter((b) => b.id !== id);
-  if (db.briefs.length === before) return false;
   writeDb(db);
-  return true;
+  return { ok: true };
 }
 
 // --- Shares ---
@@ -352,7 +536,6 @@ export function dbListServices(query: ServiceQuery = {}): ServiceItem[] {
     const cat = query.category.toLowerCase();
     list = list.filter((s) => s.category.toLowerCase() === cat);
   }
-
   if (query.q && query.q.trim()) {
     const q = query.q.trim().toLowerCase();
     list = list.filter(
@@ -364,15 +547,12 @@ export function dbListServices(query: ServiceQuery = {}): ServiceItem[] {
         s.tags.some((t) => t.toLowerCase().includes(q))
     );
   }
-
   if (typeof query.maxPrice === "number" && Number.isFinite(query.maxPrice)) {
     list = list.filter((s) => s.startingPrice <= query.maxPrice!);
   }
-
   if (typeof query.maxDays === "number" && Number.isFinite(query.maxDays)) {
     list = list.filter((s) => s.deliveryDays <= query.maxDays!);
   }
-
   if (query.topRated) {
     list = list.filter((s) => s.rating >= 4.9);
   }
@@ -402,16 +582,129 @@ export function dbGetService(id: string): ServiceItem | null {
   return db.services.find((s) => s.id === id) ?? null;
 }
 
-// --- Orders ---
+// --- Thread Lookup (strictly scoped by participants) ---
 
-export function dbListOrders(): MarketplaceOrder[] {
-  const db = readDb();
-  return db.orders;
+function findOrCreateThread(
+  db: DatabaseState,
+  opts: {
+    briefId?: string;
+    orderId?: string;
+    serviceId?: string;
+    sellerName: string;
+    sellerAvatar?: string;
+    clientName?: string;
+    clientAvatar?: string;
+    giverId?: string;
+    doerId?: string;
+    isSpecialist?: boolean;
+  }
+): ConversationThread {
+  const participants = Array.from(
+    new Set([opts.giverId, opts.doerId].filter((x): x is string => Boolean(x)))
+  );
+
+  let thread: ConversationThread | undefined;
+
+  if (opts.orderId) {
+    thread = db.threads.find(
+      (t) => !t.isDemo && t.orderId === opts.orderId
+    );
+  }
+
+  if (!thread && opts.briefId) {
+    thread = db.threads.find((t) => {
+      if (t.isDemo || t.briefId !== opts.briefId) return false;
+      if (opts.doerId && t.doerId && t.doerId !== opts.doerId) return false;
+      if (opts.giverId && t.giverId && t.giverId !== opts.giverId) return false;
+      if (participants.length > 0 && t.participantIds?.length) {
+        return participants.every((pid) => t.participantIds!.includes(pid));
+      }
+      return true;
+    });
+  }
+
+  if (!thread && opts.isSpecialist && opts.serviceId && opts.giverId) {
+    thread = db.threads.find(
+      (t) =>
+        !t.isDemo &&
+        t.isSpecialist &&
+        t.serviceId === opts.serviceId &&
+        t.giverId === opts.giverId
+    );
+  }
+
+  if (thread) {
+    if (opts.orderId) thread.orderId = opts.orderId;
+    if (opts.briefId && !thread.briefId) thread.briefId = opts.briefId;
+    if (opts.serviceId && !thread.serviceId) thread.serviceId = opts.serviceId;
+    if (opts.clientName && (!thread.clientName || thread.clientName === "Client")) {
+      thread.clientName = opts.clientName;
+    }
+    if (opts.sellerName && (!thread.name || thread.name === "Task Doer")) {
+      thread.name = opts.sellerName;
+    }
+    if (opts.giverId && !thread.giverId) thread.giverId = opts.giverId;
+    if (opts.doerId && !thread.doerId) thread.doerId = opts.doerId;
+    thread.participantIds = Array.from(
+      new Set([...(thread.participantIds ?? []), ...participants])
+    );
+    return thread;
+  }
+
+  const matchedService = opts.serviceId
+    ? db.services.find((s) => s.id === opts.serviceId)
+    : opts.isSpecialist
+      ? db.services.find(
+          (s) => s.sellerName.toLowerCase() === opts.sellerName.toLowerCase()
+        )
+      : undefined;
+
+  const created: ConversationThread = {
+    id: `thread-${(opts.briefId || opts.sellerName)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .slice(0, 24)}-${crypto.randomBytes(3).toString("hex")}`,
+    name: opts.sellerName || "Task Doer",
+    avatar: opts.sellerAvatar || matchedService?.sellerAvatar || ASSETS.avatarLiam,
+    clientName: opts.clientName || "Client",
+    clientAvatar: opts.clientAvatar || ASSETS.avatarClient,
+    giverId: opts.giverId,
+    doerId: opts.doerId,
+    participantIds: participants,
+    statusText: matchedService
+      ? `Online · Typically replies in ${matchedService.sellerResponseTime}`
+      : "Direct project thread",
+    lastTimestamp: "Just now",
+    preview: "New conversation",
+    unread: false,
+    unreadBy: null,
+    isSpecialist: opts.isSpecialist ?? Boolean(matchedService),
+    isDemo: false,
+    orderId: opts.orderId,
+    serviceId: matchedService?.id ?? opts.serviceId,
+    briefId: opts.briefId,
+    messages: [],
+  };
+
+  db.threads.unshift(created);
+  return created;
 }
 
-export function dbGetOrder(id: string): MarketplaceOrder | null {
+// --- Orders ---
+
+export function dbListOrdersForUser(user: UserSession): MarketplaceOrder[] {
   const db = readDb();
-  return db.orders.find((o) => o.id === id) ?? null;
+  return db.orders.filter((o) => canUserAccessOrder(o, user));
+}
+
+export function dbGetOrderForUser(
+  id: string,
+  user: UserSession
+): MarketplaceOrder | null {
+  const db = readDb();
+  const order = db.orders.find((o) => o.id === id);
+  if (!order || !canUserAccessOrder(order, user)) return null;
+  return order;
 }
 
 function pickServiceForBrief(db: DatabaseState, brief?: Brief): ServiceItem {
@@ -429,44 +722,70 @@ function pickServiceForBrief(db: DatabaseState, brief?: Brief): ServiceItem {
   return db.services[0];
 }
 
-export function dbCreateOrder(input: {
-  mode?: "checkout" | "start_now" | "send_proposal";
-  serviceId?: string;
-  tierKey?: TierKey;
-  title: string;
-  price?: number;
-  deliveryDays?: number;
-  proposalNote?: string;
-  sellerName?: string;
-  clientName?: string;
-  briefId?: string;
-  briefTitle?: string;
-  briefGoals?: string;
-  briefSnapshot?: Brief;
-  milestones?: OrderMilestone[];
-  attachments?: string[];
-  asDraft?: boolean;
-}): {
-  order: MarketplaceOrder;
-  thread?: ConversationThread;
-  brief?: Brief;
-} | null {
+export function dbCreateOrderForUser(
+  input: {
+    mode?: "checkout" | "start_now" | "send_proposal";
+    serviceId?: string;
+    tierKey?: TierKey;
+    title: string;
+    price?: number;
+    deliveryDays?: number;
+    proposalNote?: string;
+    sellerName?: string;
+    clientName?: string;
+    briefId?: string;
+    briefTitle?: string;
+    briefGoals?: string;
+    briefSnapshot?: Brief;
+    milestones?: OrderMilestone[];
+    attachments?: string[];
+    asDraft?: boolean;
+  },
+  user: UserSession
+):
+  | {
+      ok: true;
+      order: MarketplaceOrder;
+      thread?: ConversationThread;
+      brief?: Brief;
+    }
+  | { ok: false; status: number; error: string } {
   const db = readDb();
   const mode = input.mode ?? "checkout";
   let brief = input.briefId
     ? db.briefs.find((b) => b.id === input.briefId)
     : undefined;
 
-  if (!brief && input.briefSnapshot) {
-    brief = { ...input.briefSnapshot };
+  if (!brief && input.briefSnapshot && canUserViewBrief(input.briefSnapshot, user)) {
+    brief = { ...input.briefSnapshot, isDemo: false };
     db.briefs.unshift(brief);
+  }
+
+  if (mode === "send_proposal" || mode === "start_now") {
+    if (brief?.assignedDoerId && brief.assignedDoerId !== user.id && brief.giverId !== user.id) {
+      return {
+        ok: false,
+        status: 403,
+        error: "This project is already assigned to another task doer.",
+      };
+    }
+    if (mode === "start_now" && brief && brief.ownerRole === "giver" && brief.giverId !== user.id && brief.assignedDoerId !== user.id) {
+      // A doer cannot unilaterally start an unassigned giver's brief without sending a proposal first
+      return {
+        ok: false,
+        status: 403,
+        error: "Send a proposal for the project owner to accept first.",
+      };
+    }
   }
 
   const service = input.serviceId
     ? db.services.find((s) => s.id === input.serviceId)
     : pickServiceForBrief(db, brief);
 
-  if (mode === "checkout" && !service) return null;
+  if (mode === "checkout" && !service) {
+    return { ok: false, status: 404, error: "Service not found." };
+  }
   const baseService = service ?? db.services[0];
   const tier = baseService.tiers[input.tierKey ?? "standard"] ?? baseService.tiers.standard;
 
@@ -476,15 +795,31 @@ export function dbCreateOrder(input: {
   const isStartNow = mode === "start_now";
 
   const price =
-    typeof input.price === "number" && input.price > 0 ? Math.round(input.price) : tier.price;
+    typeof input.price === "number" && input.price > 0
+      ? Math.round(input.price)
+      : tier.price;
   const deliveryDays =
     typeof input.deliveryDays === "number" && input.deliveryDays > 0
       ? Math.round(input.deliveryDays)
       : tier.deliveryDays;
 
+  const giverId =
+    user.role === "giver"
+      ? user.id
+      : brief?.giverId ?? brief?.ownerId;
+  const doerId =
+    user.role === "doer"
+      ? user.id
+      : brief?.assignedDoerId ?? brief?.proposal?.doerId ?? (mode === "checkout" ? `specialist-${baseService.id}` : undefined);
+
   const sellerName =
-    input.sellerName?.trim() || (isStartNow || isProposal ? "Assigned Doer" : baseService.sellerName);
-  const clientName = input.clientName?.trim() || brief?.clientName || "Client";
+    user.role === "doer"
+      ? input.sellerName?.trim() || (user.isGuest ? "Task Doer" : user.name)
+      : input.sellerName?.trim() || brief?.doerName || baseService.sellerName;
+  const clientName =
+    user.role === "giver"
+      ? input.clientName?.trim() || (user.isGuest ? "Client" : user.name)
+      : input.clientName?.trim() || brief?.clientName || "Client";
 
   const milestones: OrderMilestone[] =
     input.milestones && input.milestones.length > 0
@@ -512,9 +847,11 @@ export function dbCreateOrder(input: {
     title: input.title,
     sellerName,
     sellerAvatar:
-      isStartNow || isProposal ? ASSETS.avatarClient : baseService.sellerAvatar,
+      isStartNow || isProposal ? ASSETS.avatarLiam : baseService.sellerAvatar,
     clientName,
     clientAvatar: ASSETS.avatarClient,
+    giverId,
+    doerId,
     image: baseService.image,
     tierLabel: input.asDraft
       ? "Draft Brief"
@@ -529,12 +866,14 @@ export function dbCreateOrder(input: {
     price,
     revisionsLeft:
       tier.revisions === "Unlimited revisions" ? "Unlimited" : tier.revisions,
+    proposalNote: input.proposalNote?.trim() || undefined,
     briefId: brief?.id ?? input.briefId,
     briefTitle: brief?.title ?? input.briefTitle,
     briefGoals: input.briefGoals,
     attachments: input.attachments,
     milestones,
     deliveries: [],
+    isDemo: false,
     createdAt: new Date().toISOString(),
   };
 
@@ -547,10 +886,12 @@ export function dbCreateOrder(input: {
     const thread = findOrCreateThread(db, {
       briefId: order.briefId,
       orderId: order.id,
-      serviceId: isStartNow || isProposal ? undefined : baseService.id,
+      serviceId: mode === "checkout" ? baseService.id : undefined,
       sellerName,
       sellerAvatar: order.sellerAvatar,
       clientName,
+      giverId,
+      doerId,
       isSpecialist: mode === "checkout",
     });
 
@@ -560,9 +901,10 @@ export function dbCreateOrder(input: {
         noteText ? `\n\n${noteText}` : ""
       }`;
       thread.messages.push({
-        id: `m-${Date.now().toString(36)}`,
+        id: `m-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`,
         sender: "them",
-        senderRole: "doer",
+        senderId: user.id,
+        senderRole: user.role,
         senderName: sellerName,
         text: msgText,
         time: formatNowTime(),
@@ -591,10 +933,11 @@ export function dbCreateOrder(input: {
     } else if (isStartNow) {
       const msgText = `Started working on "${order.title}" (${order.code}) — ${milestones.length} deliverables queued.`;
       thread.messages.push({
-        id: `m-${Date.now().toString(36)}`,
-        sender: "them",
-        senderRole: "doer",
-        senderName: sellerName,
+        id: `m-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`,
+        sender: user.role === "giver" ? "me" : "them",
+        senderId: user.id,
+        senderRole: user.role,
+        senderName: user.role === "giver" ? clientName : sellerName,
         text: msgText,
         time: formatNowTime(),
         linkedBrief: brief
@@ -607,14 +950,15 @@ export function dbCreateOrder(input: {
       });
       thread.preview = msgText.slice(0, 64);
       thread.unread = true;
-      thread.unreadBy = "giver";
+      thread.unreadBy = user.role === "giver" ? "doer" : "giver";
     } else {
       const msgText = order.briefTitle
         ? `Started ${order.code} (${tier.label} Package) with brief "${order.briefTitle}".`
         : `Started ${order.code} (${tier.label} Package): ${order.title}.`;
       thread.messages.push({
-        id: `m-${Date.now().toString(36)}`,
+        id: `m-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`,
         sender: "me",
+        senderId: user.id,
         senderRole: "giver",
         senderName: clientName,
         text: msgText,
@@ -637,11 +981,23 @@ export function dbCreateOrder(input: {
     updatedThread = thread;
 
     if (brief) {
-      brief.linkedOrderId = order.id;
-      brief.linkedThreadId = thread.id;
-      brief.doerName = sellerName;
-      brief.clientName = clientName;
-      if (isProposal) {
+      if (isStartNow && (brief.giverId === user.id || brief.ownerId === user.id || !brief.assignedDoerId)) {
+        brief.linkedOrderId = order.id;
+        brief.linkedThreadId = thread.id;
+        brief.doerName = sellerName;
+        brief.assignedDoerId = doerId;
+        if (brief.proposal) {
+          brief.proposal = {
+            ...brief.proposal,
+            orderId: order.id,
+            doerId,
+            giverId,
+            status: "accepted",
+          };
+        }
+        brief.updatedAt = new Date().toISOString();
+      } else if (isProposal) {
+        // Save latest proposal summary without hijacking brief.assignedDoerId
         brief.proposal = {
           id: `prop-${order.id}`,
           orderId: order.id,
@@ -651,32 +1007,24 @@ export function dbCreateOrder(input: {
           deliveryDays,
           note: input.proposalNote?.trim() || undefined,
           doerName: sellerName,
+          doerId: user.id,
+          giverId,
           clientName,
           milestones,
           status: "pending",
           createdAt: order.createdAt || new Date().toISOString(),
         };
-      } else if (isStartNow && brief.proposal) {
-        brief.proposal = {
-          ...brief.proposal,
-          orderId: order.id,
-          status: "accepted",
-        };
+        brief.updatedAt = new Date().toISOString();
       }
-      if (isStartNow && brief.handoffStage !== "aligned") {
-        brief.handoffStage =
-          countBlockingOpen(brief.items) === 0 ? "aligned" : brief.handoffStage;
-      }
-      brief.updatedAt = new Date().toISOString();
-      updatedBrief = brief;
+      updatedBrief = sanitizeBriefForViewer(db, brief, user);
     }
   }
 
   writeDb(db);
-  return { order, thread: updatedThread, brief: updatedBrief };
+  return { ok: true, order, thread: updatedThread, brief: updatedBrief };
 }
 
-export function dbUpdateOrder(
+export function dbUpdateOrderForUser(
   id: string,
   patch: {
     action:
@@ -694,30 +1042,104 @@ export function dbUpdateOrder(
     title?: string;
     briefGoals?: string;
     deliveryAttachments?: ChatAttachment[];
-  }
-): { order: MarketplaceOrder; threads: ConversationThread[] } | null {
+  },
+  user: UserSession
+):
+  | {
+      ok: true;
+      order: MarketplaceOrder;
+      threads: ConversationThread[];
+      brief?: Brief;
+    }
+  | { ok: false; status: number; error: string } {
   const db = readDb();
   const order = db.orders.find((o) => o.id === id);
-  if (!order) return null;
+  if (!order) {
+    return { ok: false, status: 404, error: "Order not found." };
+  }
+  if (!canUserAccessOrder(order, user)) {
+    return { ok: false, status: 403, error: "You do not have access to this order." };
+  }
+
+  const giverOnly = [
+    "accept_proposal",
+    "approve",
+    "request_revision",
+    "update_draft",
+  ].includes(patch.action);
+  const doerOnly = [
+    "toggle_milestone",
+    "add_milestone",
+    "remove_milestone",
+    "submit_delivery",
+  ].includes(patch.action);
+
+  if (giverOnly && (user.role !== "giver" || order.giverId !== user.id)) {
+    return {
+      ok: false,
+      status: 403,
+      error: "Only the project owner (Task Giver) can perform this action.",
+    };
+  }
+  if (doerOnly && (user.role !== "doer" || order.doerId !== user.id)) {
+    return {
+      ok: false,
+      status: 403,
+      error: "Only the assigned Task Doer can update deliverables.",
+    };
+  }
 
   const findThread = () =>
     db.threads.find(
       (t) =>
-        t.orderId === order.id ||
-        (order.briefId && t.briefId === order.briefId) ||
-        t.name.toLowerCase() === order.sellerName.toLowerCase()
+        !t.isDemo &&
+        (t.orderId === order.id ||
+          (order.briefId &&
+            t.briefId === order.briefId &&
+            t.giverId === order.giverId &&
+            t.doerId === order.doerId))
     );
+
+  let updatedBrief: Brief | undefined;
 
   if (patch.action === "accept_proposal") {
     order.status = "active";
     order.statusLabel = "In Progress";
+
     if (order.briefId) {
       const brief = db.briefs.find((b) => b.id === order.briefId);
-      if (brief && brief.proposal) {
-        brief.proposal = { ...brief.proposal, status: "accepted" };
+      if (brief) {
+        brief.assignedDoerId = order.doerId;
+        brief.doerName = order.sellerName;
+        brief.linkedOrderId = order.id;
+        brief.proposal = {
+          id: `prop-${order.id}`,
+          orderId: order.id,
+          code: order.code,
+          title: order.title,
+          price: order.price,
+          deliveryDays: 7,
+          note: order.proposalNote,
+          doerName: order.sellerName,
+          doerId: order.doerId,
+          giverId: order.giverId,
+          clientName: order.clientName,
+          milestones: order.milestones ?? [],
+          status: "accepted",
+          createdAt: order.createdAt || new Date().toISOString(),
+        };
         brief.updatedAt = new Date().toISOString();
+        updatedBrief = sanitizeBriefForViewer(db, brief, user);
+      }
+      // Automatically decline other competing pending proposals on the same brief
+      for (const other of db.orders) {
+        if (other.briefId === order.briefId && other.id !== order.id && other.status === "proposed") {
+          other.status = "draft";
+          other.statusLabel = "Closed";
+        }
       }
     }
+
     const thread = findThread();
     if (thread) {
       for (const m of thread.messages) {
@@ -729,10 +1151,11 @@ export function dbUpdateOrder(
       }
       const msgText = `Accepted proposal for ${order.code} ($${order.price}). Ready to begin.`;
       thread.messages.push({
-        id: `m-${Date.now().toString(36)}`,
+        id: `m-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`,
         sender: "me",
+        senderId: user.id,
         senderRole: "giver",
-        senderName: order.clientName || "Client",
+        senderName: order.clientName || user.name,
         text: msgText,
         time: formatNowTime(),
       });
@@ -783,6 +1206,8 @@ export function dbUpdateOrder(
         sellerName: order.sellerName,
         sellerAvatar: order.sellerAvatar,
         clientName: order.clientName,
+        giverId: order.giverId,
+        doerId: order.doerId,
         isSpecialist: false,
       });
 
@@ -796,8 +1221,9 @@ export function dbUpdateOrder(
 
     thread.orderId = order.id;
     thread.messages.push({
-      id: `m-${Date.now().toString(36)}`,
+      id: `m-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`,
       sender: "them",
+      senderId: user.id,
       senderRole: "doer",
       senderName: order.sellerName,
       text: `Submitted delivery for ${order.code}.`,
@@ -821,10 +1247,11 @@ export function dbUpdateOrder(
     if (thread) {
       const msgText = `Approved delivery for ${order.code}. Order completed.`;
       thread.messages.push({
-        id: `m-${Date.now().toString(36)}`,
+        id: `m-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`,
         sender: "me",
+        senderId: user.id,
         senderRole: "giver",
-        senderName: order.clientName || "Client",
+        senderName: order.clientName || user.name,
         text: msgText,
         time: formatNowTime(),
       });
@@ -843,10 +1270,11 @@ export function dbUpdateOrder(
         ? `Requested a revision on ${order.code}: ${patch.note.trim()}`
         : `Requested a revision on ${order.code}.`;
       thread.messages.push({
-        id: `m-${Date.now().toString(36)}`,
+        id: `m-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`,
         sender: "me",
+        senderId: user.id,
         senderRole: "giver",
-        senderName: order.clientName || "Client",
+        senderName: order.clientName || user.name,
         text: noteText,
         time: formatNowTime(),
       });
@@ -861,82 +1289,109 @@ export function dbUpdateOrder(
   }
 
   writeDb(db);
-  return { order, threads: db.threads };
+  return {
+    ok: true,
+    order,
+    threads: db.threads.filter((t) => canUserAccessThread(t, user)),
+    brief: updatedBrief,
+  };
 }
 
 // --- Threads & Messages ---
 
-export function dbListThreads(): ConversationThread[] {
+export function dbListThreadsForUser(user: UserSession): ConversationThread[] {
   const db = readDb();
-  return db.threads;
+  return db.threads.filter((t) => canUserAccessThread(t, user));
 }
 
-export function dbGetThread(
+export function dbGetThreadForUser(
   id: string,
-  snapshot?: ThreadSnapshotInput
+  user: UserSession
 ): ConversationThread | null {
   const db = readDb();
   const existing = db.threads.find((t) => t.id === id);
-  if (existing) return existing;
-  if (snapshot) return ensureThreadExists(db, id, snapshot);
-  return null;
+  if (!existing || !canUserAccessThread(existing, user)) return null;
+  return existing;
 }
 
-export function dbEnsureThreadForSeller(input: {
-  sellerName?: string;
-  sellerAvatar?: string;
-  clientName?: string;
-  serviceId?: string;
-  briefId?: string;
-  isSpecialist?: boolean;
-  senderRole?: UserRole;
-  initialMessage?: string;
-}): ConversationThread {
+export function dbEnsureThreadForUser(
+  input: {
+    sellerName?: string;
+    sellerAvatar?: string;
+    clientName?: string;
+    serviceId?: string;
+    briefId?: string;
+    isSpecialist?: boolean;
+    initialMessage?: string;
+  },
+  user: UserSession
+): { ok: true; thread: ConversationThread; brief?: Brief } | { ok: false; status: number; error: string } {
   const db = readDb();
+  const brief = input.briefId
+    ? db.briefs.find((b) => b.id === input.briefId)
+    : undefined;
+
+  if (brief && !canUserViewBrief(brief, user)) {
+    return { ok: false, status: 403, error: "You do not have access to this brief." };
+  }
+
+  let giverId: string | undefined;
+  let doerId: string | undefined;
+  let sellerName = input.sellerName?.trim() || "Task Doer";
+  let clientName = input.clientName?.trim() || "Client";
+
+  if (user.role === "giver") {
+    giverId = user.id;
+    clientName = user.isGuest ? input.clientName?.trim() || "Client" : user.name;
+    doerId = brief?.assignedDoerId ?? brief?.proposal?.doerId ?? (input.isSpecialist && input.serviceId ? `specialist-${input.serviceId}` : undefined);
+    sellerName = input.sellerName?.trim() || brief?.doerName || "Task Doer";
+  } else {
+    doerId = user.id;
+    sellerName = user.isGuest ? input.sellerName?.trim() || "Task Doer" : user.name;
+    giverId = brief?.giverId ?? brief?.ownerId;
+    clientName = input.clientName?.trim() || brief?.clientName || "Client";
+  }
+
   const thread = findOrCreateThread(db, {
     briefId: input.briefId,
     serviceId: input.serviceId,
-    sellerName: input.sellerName?.trim() || "Assigned Doer",
+    sellerName,
     sellerAvatar: input.sellerAvatar,
-    clientName: input.clientName,
+    clientName,
+    giverId,
+    doerId,
     isSpecialist: input.isSpecialist,
   });
 
   if (input.initialMessage?.trim()) {
-    const senderRole = input.senderRole ?? "giver";
     thread.messages.push({
-      id: `m-${Date.now().toString(36)}`,
-      sender: senderRole === "giver" ? "me" : "them",
-      senderRole,
-      senderName: senderRole === "giver" ? thread.clientName || "Client" : thread.name,
+      id: `m-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`,
+      sender: user.role === "giver" ? "me" : "them",
+      senderId: user.id,
+      senderRole: user.role,
+      senderName: user.role === "giver" ? clientName : sellerName,
       text: input.initialMessage.trim(),
       time: formatNowTime(),
     });
     thread.preview = input.initialMessage.trim().slice(0, 64);
     thread.lastTimestamp = "Just now";
     thread.unread = true;
-    thread.unreadBy = senderRole === "giver" ? "doer" : "giver";
-  }
-
-  if (input.briefId) {
-    const brief = db.briefs.find((b) => b.id === input.briefId);
-    if (brief) {
-      brief.linkedThreadId = thread.id;
-      brief.updatedAt = new Date().toISOString();
-    }
+    thread.unreadBy = user.role === "giver" ? "doer" : "giver";
   }
 
   writeDb(db);
-  return thread;
+  return {
+    ok: true,
+    thread,
+    brief: brief ? sanitizeBriefForViewer(db, brief, user) : undefined,
+  };
 }
 
-export function dbAppendMessage(
+export function dbAppendMessageForUser(
   threadId: string,
   input: {
     clientMessageId?: string;
     text?: string;
-    senderRole?: UserRole;
-    senderName?: string;
     attachment?: ChatAttachment;
     offer?: {
       title: string;
@@ -948,21 +1403,25 @@ export function dbAppendMessage(
     linkedBrief?: ChatLinkedBrief;
     delivery?: ChatDeliveryCard;
     questionsCard?: ChatQuestionsCard;
-    threadSnapshot?: ThreadSnapshotInput;
-  }
-): ConversationThread | null {
+  },
+  user: UserSession
+): { ok: true; thread: ConversationThread } | { ok: false; status: number; error: string } {
   const db = readDb();
-  const thread = ensureThreadExists(db, threadId, input.threadSnapshot);
+  const thread = db.threads.find((t) => t.id === threadId);
+  if (!thread) {
+    return { ok: false, status: 404, error: "Thread not found." };
+  }
+  if (!canUserAccessThread(thread, user)) {
+    return { ok: false, status: 403, error: "You do not have access to this conversation." };
+  }
 
-  // Deduplicate retries / optimistic IDs
   if (
     input.clientMessageId &&
     thread.messages.some((m) => m.id === input.clientMessageId)
   ) {
-    return thread;
+    return { ok: true, thread };
   }
 
-  const senderRole: UserRole = input.senderRole ?? "giver";
   const text =
     input.text?.trim() ||
     (input.offer
@@ -977,26 +1436,28 @@ export function dbAppendMessage(
               ? `Shared ${input.attachment.name}`
               : "");
 
-  if (!text) return null;
+  if (!text) {
+    return { ok: false, status: 400, error: "Message cannot be empty." };
+  }
 
   if (input.linkedBrief && !thread.briefId) {
     thread.briefId = input.linkedBrief.id;
-    const b = db.briefs.find((item) => item.id === input.linkedBrief!.id);
-    if (b) {
-      b.linkedThreadId = thread.id;
-      b.updatedAt = new Date().toISOString();
-    }
   }
 
-  const message = {
+  const senderName = user.isGuest
+    ? user.role === "giver"
+      ? thread.clientName || "Client"
+      : thread.name || "Task Doer"
+    : user.name;
+
+  thread.messages.push({
     id:
       input.clientMessageId ||
-      `m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
-    sender: (senderRole === "giver" ? "me" : "them") as "me" | "them",
-    senderRole,
-    senderName:
-      input.senderName?.trim() ||
-      (senderRole === "giver" ? thread.clientName || "Client" : thread.name),
+      `m-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`,
+    sender: user.role === "giver" ? "me" : "them",
+    senderId: user.id,
+    senderRole: user.role,
+    senderName,
     text,
     time: formatNowTime(),
     attachment: input.attachment,
@@ -1007,7 +1468,7 @@ export function dbAppendMessage(
           price: input.offer.price,
           deliveryDays: input.offer.deliveryDays,
           note: input.offer.note,
-          status: "pending" as const,
+          status: "pending",
           accepted: false,
           briefId: input.offer.briefId ?? thread.briefId,
         }
@@ -1015,9 +1476,8 @@ export function dbAppendMessage(
     linkedBrief: input.linkedBrief,
     delivery: input.delivery,
     questionsCard: input.questionsCard,
-  };
+  });
 
-  thread.messages.push(message);
   thread.lastTimestamp = "Just now";
   thread.preview = input.offer
     ? `Custom offer: $${input.offer.price}`
@@ -1029,50 +1489,50 @@ export function dbAppendMessage(
           ? `Delivery · ${input.delivery.orderCode}`
           : text.slice(0, 64);
   thread.unread = true;
-  thread.unreadBy = senderRole === "giver" ? "doer" : "giver";
+  thread.unreadBy = user.role === "giver" ? "doer" : "giver";
 
   writeDb(db);
-  return thread;
+  return { ok: true, thread };
 }
 
-export function dbAppendCounterpartyReply(
+export function dbAppendSpecialistReplyForUser(
   threadId: string,
   reply: {
     text: string;
     offer?: { title: string; price: number; deliveryDays: number };
   },
-  responderRole: UserRole = "doer",
-  snapshot?: ThreadSnapshotInput
-): ConversationThread {
+  user: UserSession
+): ConversationThread | null {
   const db = readDb();
-  const thread = ensureThreadExists(db, threadId, snapshot);
+  const thread = db.threads.find((t) => t.id === threadId);
+  if (!thread || !canUserAccessThread(thread, user) || !thread.isSpecialist) {
+    return null;
+  }
 
-  const isDoer = responderRole === "doer";
   thread.messages.push({
-    id: `m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
-    sender: isDoer ? "them" : "me",
-    senderRole: responderRole,
-    senderName: isDoer ? thread.name : thread.clientName || "Claire",
+    id: `m-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`,
+    sender: "them",
+    senderId: thread.doerId || "specialist",
+    senderRole: "doer",
+    senderName: thread.name,
     text: reply.text,
     time: formatNowTime(),
-    offer:
-      isDoer && reply.offer
-        ? {
-            id: `offer-${Date.now().toString(36)}`,
-            title: reply.offer.title,
-            price: reply.offer.price,
-            deliveryDays: reply.offer.deliveryDays,
-            status: "pending",
-            accepted: false,
-            briefId: thread.briefId,
-          }
-        : undefined,
+    offer: reply.offer
+      ? {
+          id: `offer-${Date.now().toString(36)}`,
+          title: reply.offer.title,
+          price: reply.offer.price,
+          deliveryDays: reply.offer.deliveryDays,
+          status: "pending",
+          accepted: false,
+          briefId: thread.briefId,
+        }
+      : undefined,
   });
   thread.lastTimestamp = "Just now";
-  thread.preview =
-    isDoer && reply.offer
-      ? `Offer: $${reply.offer.price} · ${reply.text.slice(0, 38)}`
-      : reply.text.slice(0, 64);
+  thread.preview = reply.offer
+    ? `Offer: $${reply.offer.price} · ${reply.text.slice(0, 38)}`
+    : reply.text.slice(0, 64);
   thread.unread = false;
   thread.unreadBy = null;
 
@@ -1080,27 +1540,16 @@ export function dbAppendCounterpartyReply(
   return thread;
 }
 
-export function dbAppendSpecialistReply(
+export function dbMarkThreadReadForUser(
   threadId: string,
-  reply: {
-    text: string;
-    offer?: { title: string; price: number; deliveryDays: number };
-  }
-): ConversationThread {
-  return dbAppendCounterpartyReply(threadId, reply, "doer");
-}
-
-export function dbMarkThreadRead(
-  threadId: string,
-  readerRole?: UserRole
+  user: UserSession
 ): ConversationThread | null {
   const db = readDb();
   const thread = db.threads.find((t) => t.id === threadId);
-  if (!thread) return null;
+  if (!thread || !canUserAccessThread(thread, user)) return null;
   if (
-    !readerRole ||
     !thread.unreadBy ||
-    thread.unreadBy === readerRole ||
+    thread.unreadBy === user.role ||
     thread.unreadBy === "both"
   ) {
     thread.unread = false;
@@ -1110,18 +1559,35 @@ export function dbMarkThreadRead(
   return thread;
 }
 
-export function dbRespondToOffer(
+export function dbRespondToOfferForUser(
   threadId: string,
   messageId: string,
-  action: "accept" | "decline" = "accept",
-  responderRole: UserRole = "giver",
-  snapshot?: ThreadSnapshotInput
-): { thread: ConversationThread; order?: MarketplaceOrder; brief?: Brief } | null {
+  action: "accept" | "decline",
+  user: UserSession
+):
+  | {
+      ok: true;
+      thread: ConversationThread;
+      order?: MarketplaceOrder;
+      brief?: Brief;
+    }
+  | { ok: false; status: number; error: string } {
   const db = readDb();
-  const thread = ensureThreadExists(db, threadId, snapshot);
+  const thread = db.threads.find((t) => t.id === threadId);
+  if (!thread) {
+    return { ok: false, status: 404, error: "Thread not found." };
+  }
+  if (!canUserAccessThread(thread, user)) {
+    return { ok: false, status: 403, error: "You do not have access to this conversation." };
+  }
 
   const msg = thread.messages.find((m) => m.id === messageId);
-  if (!msg || !msg.offer) return null;
+  if (!msg || !msg.offer) {
+    return { ok: false, status: 404, error: "Offer not found." };
+  }
+  if (msg.senderId === user.id) {
+    return { ok: false, status: 403, error: "You cannot accept or decline your own offer." };
+  }
 
   if (action === "decline") {
     msg.offer.accepted = false;
@@ -1130,22 +1596,22 @@ export function dbRespondToOffer(
       const existing = db.orders.find((o) => o.id === msg.offer!.orderId);
       if (existing && existing.status === "proposed") {
         existing.status = "draft";
-        existing.statusLabel = "Draft";
+        existing.statusLabel = "Declined";
       }
     }
     thread.lastTimestamp = "Just now";
     thread.preview = `Offer declined · ${msg.offer.title}`;
     thread.messages.push({
       id: `m-${Date.now().toString(36)}-dec`,
-      sender: responderRole === "giver" ? "me" : "them",
-      senderRole: responderRole,
-      senderName:
-        responderRole === "giver" ? thread.clientName || "Client" : thread.name,
+      sender: user.role === "giver" ? "me" : "them",
+      senderId: user.id,
+      senderRole: user.role,
+      senderName: user.name,
       text: `Declined offer "${msg.offer.title}" ($${msg.offer.price}).`,
       time: formatNowTime(),
     });
     writeDb(db);
-    return { thread };
+    return { ok: true, thread };
   }
 
   let order: MarketplaceOrder | undefined;
@@ -1167,9 +1633,6 @@ export function dbRespondToOffer(
       (thread.serviceId
         ? db.services.find((s) => s.id === thread.serviceId)
         : undefined) ??
-      db.services.find(
-        (s) => s.sellerName.toLowerCase() === thread.name.toLowerCase()
-      ) ??
       pickServiceForBrief(db, brief);
 
     const suffix = Math.floor(4200 + Math.random() * 790);
@@ -1182,6 +1645,8 @@ export function dbRespondToOffer(
       sellerAvatar: thread.avatar,
       clientName: thread.clientName || "Client",
       clientAvatar: thread.clientAvatar || ASSETS.avatarClient,
+      giverId: thread.giverId ?? (user.role === "giver" ? user.id : undefined),
+      doerId: thread.doerId ?? msg.senderId,
       image: matchedService.image,
       tierLabel: "Custom Offer",
       status: "active",
@@ -1189,6 +1654,7 @@ export function dbRespondToOffer(
       dueLabel: formatDueDate(msg.offer.deliveryDays),
       price: msg.offer.price,
       revisionsLeft: "3 of 3",
+      proposalNote: msg.offer.note,
       briefId: brief?.id,
       briefTitle: brief?.title,
       milestones: brief
@@ -1198,6 +1664,7 @@ export function dbRespondToOffer(
             { id: `ms-${suffix}-2`, title: "Final QA & handoff", done: false },
           ],
       deliveries: [],
+      isDemo: false,
       createdAt: new Date().toISOString(),
     };
     db.orders.unshift(order);
@@ -1211,8 +1678,16 @@ export function dbRespondToOffer(
   if (brief) {
     brief.linkedOrderId = order.id;
     brief.linkedThreadId = thread.id;
+    brief.assignedDoerId = order.doerId;
+    brief.doerName = order.sellerName;
     if (brief.proposal) {
-      brief.proposal = { ...brief.proposal, orderId: order.id, status: "accepted" };
+      brief.proposal = {
+        ...brief.proposal,
+        orderId: order.id,
+        doerId: order.doerId,
+        giverId: order.giverId,
+        status: "accepted",
+      };
     }
     brief.updatedAt = new Date().toISOString();
   }
@@ -1220,32 +1695,72 @@ export function dbRespondToOffer(
   thread.lastTimestamp = "Just now";
   thread.preview = `Offer accepted · ${order.code}`;
   thread.unread = true;
-  thread.unreadBy = responderRole === "giver" ? "doer" : "giver";
+  thread.unreadBy = user.role === "giver" ? "doer" : "giver";
   thread.messages.push({
     id: `m-${Date.now().toString(36)}-ok`,
-    sender: responderRole === "giver" ? "me" : "them",
-    senderRole: responderRole,
-    senderName:
-      responderRole === "giver" ? thread.clientName || "Client" : thread.name,
+    sender: user.role === "giver" ? "me" : "them",
+    senderId: user.id,
+    senderRole: user.role,
+    senderName: user.name,
     text: `Accepted offer "${msg.offer.title}" ($${msg.offer.price}). Order ${order.code} is now in progress.`,
     time: formatNowTime(),
   });
 
   writeDb(db);
-  return { thread, order, brief };
+  return {
+    ok: true,
+    thread,
+    order,
+    brief: brief ? sanitizeBriefForViewer(db, brief, user) : undefined,
+  };
 }
 
-export function dbAcceptOffer(
-  threadId: string,
-  messageId: string
-): { thread: ConversationThread; order: MarketplaceOrder } | null {
-  const res = dbRespondToOffer(threadId, messageId, "accept", "giver");
-  if (!res || !res.order) return null;
-  return { thread: res.thread, order: res.order };
+/**
+ * Resets ONLY the calling user's own briefs, orders, and threads.
+ * Never deletes other users' accounts or private data.
+ */
+export function dbResetUserData(user: UserSession): {
+  briefs: Brief[];
+  services: ServiceItem[];
+  orders: MarketplaceOrder[];
+  threads: ConversationThread[];
+  rev: number;
+} {
+  const db = readDb();
+  db.briefs = db.briefs.filter(
+    (b) => b.isDemo || b.ownerId !== user.id
+  );
+  db.orders = db.orders.filter(
+    (o) => o.isDemo || (o.giverId !== user.id && o.doerId !== user.id)
+  );
+  db.threads = db.threads.filter(
+    (t) =>
+      t.isDemo ||
+      !(t.participantIds?.includes(user.id) || t.giverId === user.id || t.doerId === user.id)
+  );
+  writeDb(db);
+  return {
+    briefs: dbListBriefsForUser(user),
+    services: db.services,
+    orders: dbListOrdersForUser(user),
+    threads: dbListThreadsForUser(user),
+    rev: db.revision,
+  };
 }
 
-export function dbResetAll(): DatabaseState {
-  const fresh = createInitialDb();
-  writeDb(fresh);
-  return fresh;
+export function dbGetSyncPayloadForUser(user: UserSession, clientRev: number) {
+  const db = readDb();
+  if (clientRev > 0 && clientRev === db.revision) {
+    return { unchanged: true as const, rev: db.revision };
+  }
+  return {
+    unchanged: false as const,
+    rev: db.revision,
+    briefs: db.briefs
+      .filter((b) => canUserViewBrief(b, user))
+      .map((b) => sanitizeBriefForViewer(db, b, user))
+      .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || "")),
+    orders: db.orders.filter((o) => canUserAccessOrder(o, user)),
+    threads: db.threads.filter((t) => canUserAccessThread(t, user)),
+  };
 }

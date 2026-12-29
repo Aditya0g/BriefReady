@@ -1,56 +1,94 @@
 import { NextRequest, NextResponse } from "next/server";
 import { BriefSchema } from "@/lib/types";
-import { dbDeleteBrief, dbGetBrief, dbUpsertBrief } from "@/lib/serverDb";
+import { getRequestUser } from "@/lib/auth";
+import {
+  dbDeleteBriefForUser,
+  dbGetBriefForUser,
+  dbGetRevision,
+  dbUpsertBriefForUser,
+} from "@/lib/serverDb";
 
 export async function GET(
-  _request: NextRequest,
+  request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
-  const { id } = await context.params;
-  const brief = dbGetBrief(id);
-  if (!brief) {
-    return NextResponse.json({ error: "Brief not found." }, { status: 404 });
+  try {
+    const user = getRequestUser(request);
+    if (!user) {
+      return NextResponse.json({ error: "Sign in required." }, { status: 401 });
+    }
+    const { id } = await context.params;
+    const res = dbGetBriefForUser(id, user);
+    if (!res.ok) {
+      return NextResponse.json({ error: res.error }, { status: res.status });
+    }
+    return NextResponse.json({ brief: res.brief, rev: dbGetRevision() });
+  } catch (err) {
+    console.error("GET /api/briefs/[id] error:", err);
+    return NextResponse.json({ error: "Could not load brief." }, { status: 500 });
   }
-  return NextResponse.json({ brief });
 }
 
 export async function PUT(
   request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
-  const { id } = await context.params;
-  let body: unknown;
   try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
-  }
+    const user = getRequestUser(request);
+    if (!user) {
+      return NextResponse.json({ error: "Sign in required." }, { status: 401 });
+    }
+    const { id } = await context.params;
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
+    }
 
-  const parsed = BriefSchema.safeParse(body);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: parsed.error.issues[0]?.message ?? "Invalid brief payload." },
-      { status: 400 }
+    const parsed = BriefSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: parsed.error.issues[0]?.message ?? "Invalid brief payload." },
+        { status: 400 }
+      );
+    }
+
+    const res = dbUpsertBriefForUser(
+      {
+        ...parsed.data,
+        id,
+        updatedAt: new Date().toISOString(),
+      },
+      user
     );
+    if (!res.ok) {
+      return NextResponse.json({ error: res.error }, { status: res.status });
+    }
+    return NextResponse.json({ brief: res.brief, rev: dbGetRevision() });
+  } catch (err) {
+    console.error("PUT /api/briefs/[id] error:", err);
+    return NextResponse.json({ error: "Could not update brief." }, { status: 500 });
   }
-
-  const saved = dbUpsertBrief({
-    ...parsed.data,
-    id,
-    updatedAt: new Date().toISOString(),
-  });
-
-  return NextResponse.json({ brief: saved });
 }
 
 export async function DELETE(
-  _request: NextRequest,
+  request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
-  const { id } = await context.params;
-  const removed = dbDeleteBrief(id);
-  if (!removed) {
-    return NextResponse.json({ error: "Brief not found." }, { status: 404 });
+  try {
+    const user = getRequestUser(request);
+    if (!user) {
+      return NextResponse.json({ error: "Sign in required." }, { status: 401 });
+    }
+    const { id } = await context.params;
+    const res = dbDeleteBriefForUser(id, user);
+    if (!res.ok) {
+      return NextResponse.json({ error: res.error }, { status: res.status });
+    }
+    return NextResponse.json({ deleted: true, id, rev: dbGetRevision() });
+  } catch (err) {
+    console.error("DELETE /api/briefs/[id] error:", err);
+    return NextResponse.json({ error: "Could not delete brief." }, { status: 500 });
   }
-  return NextResponse.json({ deleted: true, id });
 }

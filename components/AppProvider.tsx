@@ -9,22 +9,8 @@ import React, {
   useRef,
   useState,
 } from "react";
-import {
-  createGuestSession,
-  deleteAllLocalData,
-  deleteBrief as deleteLocalBrief,
-  ensureSeeded,
-  loadSession,
-  loadSettings,
-  restoreDeletedBrief,
-  saveBrief as saveLocalBrief,
-  saveBriefs as saveLocalBriefs,
-  saveSession,
-  saveSettings,
-  updateUserRole,
-} from "@/lib/storage";
-import { SEED_ORDERS, SEED_SERVICES, SEED_THREADS } from "@/lib/marketplaceSeed";
-import { ASSETS } from "@/lib/assets";
+import { loadSettings, saveSettings } from "@/lib/storage";
+import { SEED_SERVICES } from "@/lib/marketplaceSeed";
 import type {
   AppSettings,
   Brief,
@@ -48,9 +34,10 @@ import {
   type ToastMessage,
 } from "@/components/ui/Toast";
 
-const BOOKMARKS_KEY = "briefready.bookmarks.v1";
-const THREADS_KEY = "briefready_threads_v2";
-const ORDERS_KEY = "briefready_orders_v2";
+const AUTH_KEY = "briefready_auth_v3";
+const POLL_INTERVAL_MS = 5000;
+const FOCUS_DEBOUNCE_MS = 2500;
+const MUTATION_GRACE_MS = 1500;
 
 export type OrderUpdateAction =
   | "accept_proposal"
@@ -62,14 +49,29 @@ export type OrderUpdateAction =
   | "request_revision"
   | "update_draft";
 
+interface StoredAuth {
+  session: UserSession;
+  token: string;
+}
+
 interface AppContextValue {
   session: UserSession | null;
   role: UserRole;
   authReady: boolean;
   setSession: (session: UserSession | null) => void;
   setRole: (role: UserRole) => void;
-  continueAsGuest: (role?: UserRole) => UserSession;
-  signOut: () => void;
+  signIn: (
+    email: string,
+    password: string
+  ) => Promise<{ ok: true; session: UserSession } | { ok: false; error: string }>;
+  signUp: (
+    name: string,
+    email: string,
+    password: string,
+    role: UserRole
+  ) => Promise<{ ok: true; session: UserSession } | { ok: false; error: string }>;
+  continueAsGuest: (role?: UserRole) => Promise<UserSession>;
+  signOut: () => Promise<void>;
   settings: AppSettings;
   updateSettings: (patch: Partial<AppSettings>) => void;
   theme: ThemeMode;
@@ -88,9 +90,9 @@ interface AppContextValue {
   commandOpen: boolean;
   setCommandOpen: (open: boolean) => void;
   refreshData: () => Promise<void>;
-  syncBrief: (brief: Brief) => void;
-  removeBrief: (id: string) => void;
-  restoreBrief: (brief: Brief, index: number) => void;
+  syncBrief: (brief: Brief) => Promise<boolean>;
+  removeBrief: (id: string) => Promise<boolean>;
+  restoreBrief: (brief: Brief, index: number) => Promise<void>;
   toggleBookmark: (serviceId: string) => void;
   placeOrder: (input: {
     serviceId: string;
@@ -120,7 +122,7 @@ interface AppContextValue {
   } | null>;
   acceptBriefProposal: (brief: Brief) => Promise<{
     order: MarketplaceOrder;
-    thread: ConversationThread;
+    thread?: ConversationThread;
     brief: Brief;
   } | null>;
   updateOrderStatus: (
@@ -197,6 +199,10 @@ function applyThemeToDom(theme: ThemeMode) {
   }
 }
 
+function userKey(userId: string, suffix: string): string {
+  return `briefready_v3:${userId}:${suffix}`;
+}
+
 function readLocalJson<T>(key: string, fallback: T): T {
   if (typeof window === "undefined") return fallback;
   try {
@@ -217,6 +223,15 @@ function writeLocalJson(key: string, value: unknown) {
   }
 }
 
+function removeLocalKey(key: string) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // ignore
+  }
+}
+
 function formatNowTime(): string {
   return new Date().toLocaleTimeString([], {
     hour: "numeric",
@@ -224,184 +239,28 @@ function formatNowTime(): string {
   });
 }
 
-function buildThreadSnapshot(t?: ConversationThread) {
-  if (!t) return undefined;
-  return {
-    id: t.id,
-    name: t.name,
-    avatar: t.avatar,
-    clientName: t.clientName,
-    clientAvatar: t.clientAvatar,
-    statusText: t.statusText,
-    isSpecialist: t.isSpecialist,
-    orderId: t.orderId,
-    serviceId: t.serviceId,
-    briefId: t.briefId,
-  };
+function briefsFingerprint(list: Brief[]): string {
+  return list
+    .map((b) => `${b.id}:${b.updatedAt}:${b.linkedOrderId ?? ""}:${b.linkedThreadId ?? ""}:${b.assignedDoerId ?? ""}:${b.proposal?.status ?? ""}`)
+    .join("|");
 }
 
-/**
- * Non-destructively merges server threads with local/optimistic threads so
- * background polling delivers collaborator messages without wiping out
- * in-flight local messages or threads on cold serverless instances.
- */
-function mergeThreadLists(
-  current: ConversationThread[],
-  incoming: ConversationThread[]
-): ConversationThread[] {
-  const byId = new Map<string, ConversationThread>();
-  const order: string[] = [];
-
-  for (const t of incoming) {
-    byId.set(t.id, t);
-    order.push(t.id);
-  }
-
-  for (const local of current) {
-    const server = byId.get(local.id);
-    if (!server) {
-      byId.set(local.id, local);
-      order.unshift(local.id);
-      continue;
-    }
-
-    const msgMap = new Map<string, ChatMessage>();
-    const msgOrder: string[] = [];
-
-    for (const m of local.messages) {
-      msgMap.set(m.id, m);
-      msgOrder.push(m.id);
-    }
-    for (const m of server.messages) {
-      if (!msgMap.has(m.id)) {
-        msgOrder.push(m.id);
-      }
-      msgMap.set(m.id, m);
-    }
-
-    const mergedMessages = msgOrder.map((id) => msgMap.get(id)!);
-    const keepLocalPreview =
-      local.messages.length > server.messages.length;
-
-    byId.set(local.id, {
-      ...server,
-      messages: mergedMessages,
-      preview: keepLocalPreview ? local.preview : server.preview,
-      lastTimestamp: keepLocalPreview
-        ? local.lastTimestamp
-        : server.lastTimestamp,
-      unread: keepLocalPreview ? local.unread : server.unread,
-      unreadBy: keepLocalPreview ? local.unreadBy : server.unreadBy,
-    });
-  }
-
-  return Array.from(new Set(order)).map((id) => byId.get(id)!);
+function ordersFingerprint(list: MarketplaceOrder[]): string {
+  return list
+    .map(
+      (o) =>
+        `${o.id}:${o.status}:${o.price}:${o.deliveries?.length ?? 0}:${(o.milestones ?? []).map((m) => (m.done ? "1" : "0")).join("")}:${o.revisionNote ?? ""}`
+    )
+    .join("|");
 }
 
-/**
- * Non-destructively merges local briefs with server briefs, keeping whichever
- * copy has the newer updatedAt while preserving linked IDs, names, and proposals.
- * Returns any non-seed local briefs missing on the server so cold serverless
- * instances get hydrated automatically.
- */
-function mergeBriefLists(
-  current: Brief[],
-  incoming: Brief[],
-  deletedIds: Set<string>
-): { merged: Brief[]; missingOnServer: Brief[] } {
-  const byId = new Map<string, Brief>();
-  const serverIds = new Set<string>();
-  const missingOnServer: Brief[] = [];
-
-  for (const s of incoming) {
-    if (deletedIds.has(s.id)) continue;
-    serverIds.add(s.id);
-    byId.set(s.id, s);
-  }
-
-  for (const local of current) {
-    if (deletedIds.has(local.id)) continue;
-    const server = byId.get(local.id);
-    if (!server) {
-      byId.set(local.id, local);
-      if (!local.id.startsWith("seed-")) {
-        missingOnServer.push(local);
-      }
-      continue;
-    }
-
-    const localNewer = (local.updatedAt || "") > (server.updatedAt || "");
-    const primary = localNewer ? local : server;
-    const secondary = localNewer ? server : local;
-
-    const mergedProposal =
-      primary.proposal && secondary.proposal
-        ? primary.proposal.status !== "pending" &&
-          secondary.proposal.status === "pending"
-          ? primary.proposal
-          : secondary.proposal.status !== "pending" &&
-              primary.proposal.status === "pending"
-            ? secondary.proposal
-            : primary.proposal
-        : primary.proposal ?? secondary.proposal;
-
-    byId.set(local.id, {
-      ...primary,
-      linkedOrderId: primary.linkedOrderId ?? secondary.linkedOrderId,
-      linkedThreadId: primary.linkedThreadId ?? secondary.linkedThreadId,
-      clientName: primary.clientName ?? secondary.clientName,
-      doerName: primary.doerName ?? secondary.doerName,
-      isPublished: primary.isPublished ?? secondary.isPublished,
-      proposal: mergedProposal,
-    });
-  }
-
-  const merged = Array.from(byId.values()).sort((a, b) =>
-    (b.updatedAt || "").localeCompare(a.updatedAt || "")
-  );
-
-  // Only push back truly newer local edits if missing on server
-  return {
-    merged,
-    missingOnServer: missingOnServer.filter((b) => !serverIds.has(b.id)),
-  };
-}
-
-const ORDER_STATUS_RANK: Record<MarketplaceOrder["status"], number> = {
-  draft: 0,
-  proposed: 1,
-  active: 2,
-  review: 3,
-  completed: 4,
-};
-
-function mergeOrderLists(
-  current: MarketplaceOrder[],
-  incoming: MarketplaceOrder[]
-): MarketplaceOrder[] {
-  const byId = new Map<string, MarketplaceOrder>();
-  const order: string[] = [];
-
-  for (const o of incoming) {
-    byId.set(o.id, o);
-    order.push(o.id);
-  }
-
-  for (const local of current) {
-    const server = byId.get(local.id);
-    if (!server) {
-      byId.set(local.id, local);
-      order.unshift(local.id);
-      continue;
-    }
-    const localAhead =
-      ORDER_STATUS_RANK[local.status] > ORDER_STATUS_RANK[server.status];
-    if (localAhead) {
-      byId.set(local.id, local);
-    }
-  }
-
-  return Array.from(new Set(order)).map((id) => byId.get(id)!);
+function threadsFingerprint(list: ConversationThread[]): string {
+  return list
+    .map(
+      (t) =>
+        `${t.id}:${t.messages.length}:${t.unread ? 1 : 0}:${t.unreadBy ?? ""}:${t.orderId ?? ""}:${t.preview}`
+    )
+    .join("|");
 }
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
@@ -412,239 +271,45 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const [briefs, setBriefs] = useState<Brief[]>([]);
   const [services, setServices] = useState<ServiceItem[]>(SEED_SERVICES);
-  const [orders, setOrders] = useState<MarketplaceOrder[]>(SEED_ORDERS);
-  const [threads, setThreads] = useState<ConversationThread[]>(SEED_THREADS);
+  const [orders, setOrders] = useState<MarketplaceOrder[]>([]);
+  const [threads, setThreads] = useState<ConversationThread[]>([]);
   const [bookmarks, setBookmarks] = useState<string[]>([]);
   const [commandOpen, setCommandOpen] = useState(false);
 
-  const threadsRef = useRef<ConversationThread[]>(SEED_THREADS);
-  useEffect(() => {
-    threadsRef.current = threads;
-  }, [threads]);
+  const sessionRef = useRef<UserSession | null>(null);
+  const tokenRef = useRef<string | null>(null);
+  const lastRevRef = useRef<number>(-1);
+  const pollInFlightRef = useRef(false);
+  const lastFocusSyncRef = useRef(0);
+  const pendingMutationsRef = useRef(0);
+  const lastMutationAtRef = useRef(0);
 
+  const briefsFpRef = useRef("");
+  const ordersFpRef = useRef("");
+  const threadsFpRef = useRef("");
+  const threadsRef = useRef<ConversationThread[]>([]);
   const briefsRef = useRef<Brief[]>([]);
-  useEffect(() => {
-    briefsRef.current = briefs;
-  }, [briefs]);
-
-  const ordersRef = useRef<MarketplaceOrder[]>(SEED_ORDERS);
-  useEffect(() => {
-    ordersRef.current = orders;
-  }, [orders]);
-
-  const deletedBriefIdsRef = useRef<Set<string>>(new Set());
-  const syncedMissingRef = useRef<Set<string>>(new Set());
+  const ordersRef = useRef<MarketplaceOrder[]>([]);
 
   const role: UserRole = session?.role ?? "doer";
 
-  const persistBriefs = useCallback(
-    (updater: (prev: Brief[]) => Brief[]) => {
-      setBriefs((prev) => {
-        const next = updater(prev);
-        briefsRef.current = next;
-        saveLocalBriefs(next);
-        return next;
-      });
-    },
-    []
-  );
-
-  const persistThreads = useCallback(
-    (updater: (prev: ConversationThread[]) => ConversationThread[]) => {
-      setThreads((prev) => {
-        const next = updater(prev);
-        threadsRef.current = next;
-        writeLocalJson(THREADS_KEY, next);
-        return next;
-      });
-    },
-    []
-  );
-
-  const persistOrders = useCallback(
-    (updater: (prev: MarketplaceOrder[]) => MarketplaceOrder[]) => {
-      setOrders((prev) => {
-        const next = updater(prev);
-        ordersRef.current = next;
-        writeLocalJson(ORDERS_KEY, next);
-        return next;
-      });
-    },
-    []
-  );
-
-  const applyServerBriefs = useCallback(
-    (incoming: Brief[]) => {
-      const missing: Brief[] = [];
-      persistBriefs((prev) => {
-        const result = mergeBriefLists(prev, incoming, deletedBriefIdsRef.current);
-        missing.push(...result.missingOnServer);
-        return result.merged;
-      });
-      for (const b of missing) {
-        if (syncedMissingRef.current.has(`${b.id}:${b.updatedAt}`)) continue;
-        syncedMissingRef.current.add(`${b.id}:${b.updatedAt}`);
-        void fetch(`/api/briefs/${encodeURIComponent(b.id)}`, {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(b),
-        }).catch(() => {});
-      }
-    },
-    [persistBriefs]
-  );
-
-  const refreshData = useCallback(async () => {
-    try {
-      const [bRes, sRes, oRes, tRes] = await Promise.all([
-        fetch("/api/briefs", { cache: "no-store" }),
-        fetch("/api/services", { cache: "no-store" }),
-        fetch("/api/orders", { cache: "no-store" }),
-        fetch("/api/threads", { cache: "no-store" }),
-      ]);
-      if (bRes.ok) {
-        const data = (await bRes.json()) as { briefs?: Brief[] };
-        if (Array.isArray(data.briefs)) applyServerBriefs(data.briefs);
-      }
-      if (sRes.ok) {
-        const data = (await sRes.json()) as { services?: ServiceItem[] };
-        if (Array.isArray(data.services)) setServices(data.services);
-      }
-      if (oRes.ok) {
-        const data = (await oRes.json()) as { orders?: MarketplaceOrder[] };
-        if (Array.isArray(data.orders)) {
-          persistOrders((prev) => mergeOrderLists(prev, data.orders!));
-        }
-      }
-      if (tRes.ok) {
-        const data = (await tRes.json()) as { threads?: ConversationThread[] };
-        if (Array.isArray(data.threads)) {
-          persistThreads((prev) => mergeThreadLists(prev, data.threads!));
-        }
-      }
-    } catch {
-      // Fallback already populated from localStorage & seeds
+  const authHeaders = useCallback((extra?: Record<string, string>): HeadersInit => {
+    const h: Record<string, string> = { ...(extra ?? {}) };
+    if (tokenRef.current) {
+      h.Authorization = `Bearer ${tokenRef.current}`;
     }
-  }, [applyServerBriefs, persistOrders, persistThreads]);
-
-  const refreshLive = useCallback(async () => {
-    try {
-      const [bRes, oRes, tRes] = await Promise.all([
-        fetch("/api/briefs", { cache: "no-store" }),
-        fetch("/api/orders", { cache: "no-store" }),
-        fetch("/api/threads", { cache: "no-store" }),
-      ]);
-      if (bRes.ok) {
-        const data = (await bRes.json()) as { briefs?: Brief[] };
-        if (Array.isArray(data.briefs)) applyServerBriefs(data.briefs);
-      }
-      if (oRes.ok) {
-        const data = (await oRes.json()) as { orders?: MarketplaceOrder[] };
-        if (Array.isArray(data.orders)) {
-          persistOrders((prev) => mergeOrderLists(prev, data.orders!));
-        }
-      }
-      if (tRes.ok) {
-        const data = (await tRes.json()) as { threads?: ConversationThread[] };
-        if (Array.isArray(data.threads)) {
-          persistThreads((prev) => mergeThreadLists(prev, data.threads!));
-        }
-      }
-    } catch {
-      // Ignore transient poll errors
-    }
-  }, [applyServerBriefs, persistOrders, persistThreads]);
-
-  useEffect(() => {
-    const initialSession = loadSession();
-    const initialSettings = loadSettings();
-    const localBriefs = ensureSeeded();
-    const localBookmarks = readLocalJson<string[]>(BOOKMARKS_KEY, []);
-    const localThreads = readLocalJson<ConversationThread[]>(THREADS_KEY, SEED_THREADS);
-    const localOrders = readLocalJson<MarketplaceOrder[]>(ORDERS_KEY, SEED_ORDERS);
-    applyThemeToDom(initialSettings.theme);
-
-    const id = window.requestAnimationFrame(() => {
-      setSessionState(initialSession);
-      setSettingsState(initialSettings);
-      setBriefs(localBriefs);
-      setBookmarks(localBookmarks);
-      setThreads(localThreads);
-      threadsRef.current = localThreads;
-      setOrders(localOrders);
-      setAuthReady(true);
-      void refreshData();
-    });
-    return () => window.cancelAnimationFrame(id);
-  }, [refreshData]);
-
-  // Lightweight live sync across tabs & windows
-  useEffect(() => {
-    const onFocus = () => {
-      void refreshLive();
-    };
-    window.addEventListener("focus", onFocus);
-    const interval = window.setInterval(() => {
-      if (document.visibilityState === "visible") {
-        void refreshLive();
-      }
-    }, 3500);
-    return () => {
-      window.removeEventListener("focus", onFocus);
-      window.clearInterval(interval);
-    };
-  }, [refreshLive]);
-
-  // Global Cmd/Ctrl+K shortcut for Command Palette
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        setCommandOpen((prev) => !prev);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return h;
   }, []);
 
-  const setSession = useCallback((next: UserSession | null) => {
-    saveSession(next);
-    setSessionState(next);
+  const markMutationStart = useCallback(() => {
+    pendingMutationsRef.current += 1;
+    lastMutationAtRef.current = Date.now();
   }, []);
 
-  const setRole = useCallback((nextRole: UserRole) => {
-    const updated = updateUserRole(nextRole) ?? createGuestSession(nextRole);
-    setSessionState(updated);
+  const markMutationEnd = useCallback(() => {
+    pendingMutationsRef.current = Math.max(0, pendingMutationsRef.current - 1);
+    lastMutationAtRef.current = Date.now();
   }, []);
-
-  const continueAsGuest = useCallback((nextRole: UserRole = "doer") => {
-    const guest = createGuestSession(nextRole);
-    setSessionState(guest);
-    return guest;
-  }, []);
-
-  const signOut = useCallback(() => {
-    saveSession(null);
-    setSessionState(null);
-  }, []);
-
-  const updateSettings = useCallback((patch: Partial<AppSettings>) => {
-    setSettingsState((prev) => {
-      const next = { ...prev, ...patch };
-      saveSettings(next);
-      if (patch.theme !== undefined) {
-        applyThemeToDom(patch.theme);
-      }
-      return next;
-    });
-  }, []);
-
-  const setTheme = useCallback(
-    (theme: ThemeMode) => {
-      updateSettings({ theme });
-    },
-    [updateSettings]
-  );
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -668,83 +333,570 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [dismissToast]
   );
 
-  const syncBrief = useCallback((brief: Brief) => {
-    deletedBriefIdsRef.current.delete(brief.id);
-    const saved = saveLocalBrief(brief);
-    setBriefs((prev) => {
-      const idx = prev.findIndex((b) => b.id === saved.id);
-      const next =
+  const applyBriefsIfChanged = useCallback((next: Brief[], userId?: string) => {
+    const fp = briefsFingerprint(next);
+    if (fp === briefsFpRef.current) return;
+    briefsFpRef.current = fp;
+    briefsRef.current = next;
+    setBriefs(next);
+    const uid = userId ?? sessionRef.current?.id;
+    if (uid) writeLocalJson(userKey(uid, "briefs"), next);
+  }, []);
+
+  const applyOrdersIfChanged = useCallback(
+    (next: MarketplaceOrder[], userId?: string) => {
+      const fp = ordersFingerprint(next);
+      if (fp === ordersFpRef.current) return;
+      ordersFpRef.current = fp;
+      ordersRef.current = next;
+      setOrders(next);
+      const uid = userId ?? sessionRef.current?.id;
+      if (uid) writeLocalJson(userKey(uid, "orders"), next);
+    },
+    []
+  );
+
+  const applyThreadsIfChanged = useCallback(
+    (next: ConversationThread[], userId?: string) => {
+      const fp = threadsFingerprint(next);
+      if (fp === threadsFpRef.current) return;
+      threadsFpRef.current = fp;
+      threadsRef.current = next;
+      setThreads(next);
+      const uid = userId ?? sessionRef.current?.id;
+      if (uid) writeLocalJson(userKey(uid, "threads"), next);
+    },
+    []
+  );
+
+  const clearInMemoryUserData = useCallback(() => {
+    lastRevRef.current = -1;
+    briefsFpRef.current = "";
+    ordersFpRef.current = "";
+    threadsFpRef.current = "";
+    briefsRef.current = [];
+    ordersRef.current = [];
+    threadsRef.current = [];
+    setBriefs([]);
+    setOrders([]);
+    setThreads([]);
+    setBookmarks([]);
+  }, []);
+
+  const loadUserCache = useCallback((userId: string) => {
+    const cachedBriefs = readLocalJson<Brief[]>(userKey(userId, "briefs"), []);
+    const cachedOrders = readLocalJson<MarketplaceOrder[]>(
+      userKey(userId, "orders"),
+      []
+    );
+    const cachedThreads = readLocalJson<ConversationThread[]>(
+      userKey(userId, "threads"),
+      []
+    );
+    const cachedBookmarks = readLocalJson<string[]>(
+      userKey(userId, "bookmarks"),
+      []
+    );
+    briefsFpRef.current = briefsFingerprint(cachedBriefs);
+    ordersFpRef.current = ordersFingerprint(cachedOrders);
+    threadsFpRef.current = threadsFingerprint(cachedThreads);
+    briefsRef.current = cachedBriefs;
+    ordersRef.current = cachedOrders;
+    threadsRef.current = cachedThreads;
+    setBriefs(cachedBriefs);
+    setOrders(cachedOrders);
+    setThreads(cachedThreads);
+    setBookmarks(cachedBookmarks);
+  }, []);
+
+  const applyAuthenticatedSession = useCallback(
+    (nextSession: UserSession, token?: string) => {
+      const effectiveToken = token ?? nextSession.token ?? tokenRef.current;
+      const cleanSession: UserSession = {
+        id: nextSession.id,
+        email: nextSession.email,
+        name: nextSession.name,
+        role: nextSession.role,
+        isGuest: nextSession.isGuest,
+        signedInAt: nextSession.signedInAt,
+      };
+      const prevUserId = sessionRef.current?.id;
+      sessionRef.current = cleanSession;
+      if (effectiveToken) {
+        tokenRef.current = effectiveToken;
+        writeLocalJson(AUTH_KEY, {
+          session: cleanSession,
+          token: effectiveToken,
+        } satisfies StoredAuth);
+      }
+      setSessionState(cleanSession);
+
+      if (prevUserId !== cleanSession.id) {
+        lastRevRef.current = -1;
+        loadUserCache(cleanSession.id);
+      }
+    },
+    [loadUserCache]
+  );
+
+  const syncNow = useCallback(
+    async (force = false) => {
+      if (!sessionRef.current || !tokenRef.current) return;
+      if (pollInFlightRef.current) return;
+      if (
+        !force &&
+        (pendingMutationsRef.current > 0 ||
+          Date.now() - lastMutationAtRef.current < MUTATION_GRACE_MS)
+      ) {
+        return;
+      }
+
+      pollInFlightRef.current = true;
+      const targetUserId = sessionRef.current.id;
+      try {
+        const revParam = force ? -1 : lastRevRef.current;
+        const res = await fetch(`/api/sync?rev=${encodeURIComponent(String(revParam))}`, {
+          cache: "no-store",
+          headers: authHeaders(),
+        });
+        if (res.status === 401) {
+          // Token expired/invalid — clear cleanly
+          sessionRef.current = null;
+          tokenRef.current = null;
+          removeLocalKey(AUTH_KEY);
+          setSessionState(null);
+          clearInMemoryUserData();
+          return;
+        }
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          unchanged?: boolean;
+          rev?: number;
+          briefs?: Brief[];
+          orders?: MarketplaceOrder[];
+          threads?: ConversationThread[];
+        };
+        if (sessionRef.current?.id !== targetUserId) return;
+        if (pendingMutationsRef.current > 0 && !force) return;
+
+        if (typeof data.rev === "number") {
+          lastRevRef.current = data.rev;
+        }
+        if (data.unchanged) return;
+
+        if (Array.isArray(data.briefs)) {
+          applyBriefsIfChanged(data.briefs, targetUserId);
+        }
+        if (Array.isArray(data.orders)) {
+          applyOrdersIfChanged(data.orders, targetUserId);
+        }
+        if (Array.isArray(data.threads)) {
+          applyThreadsIfChanged(data.threads, targetUserId);
+        }
+      } catch {
+        // Silent transient network failure
+      } finally {
+        pollInFlightRef.current = false;
+      }
+    },
+    [
+      authHeaders,
+      applyBriefsIfChanged,
+      applyOrdersIfChanged,
+      applyThreadsIfChanged,
+      clearInMemoryUserData,
+    ]
+  );
+
+  const refreshData = useCallback(async () => {
+    try {
+      const sRes = await fetch("/api/services", { cache: "no-store" });
+      if (sRes.ok) {
+        const data = (await sRes.json()) as { services?: ServiceItem[] };
+        if (Array.isArray(data.services)) setServices(data.services);
+      }
+    } catch {
+      // Seed services already loaded
+    }
+    if (sessionRef.current && tokenRef.current) {
+      await syncNow(true);
+    }
+  }, [syncNow]);
+
+  // Initial bootstrap: restore settings, verify auth session with server
+  useEffect(() => {
+    const initialSettings = loadSettings();
+    applyThemeToDom(initialSettings.theme);
+
+    const storedAuth = readLocalJson<StoredAuth | null>(AUTH_KEY, null);
+
+    let cancelled = false;
+    const frame = window.requestAnimationFrame(() => {
+      if (cancelled) return;
+      setSettingsState(initialSettings);
+
+      if (storedAuth?.session && storedAuth.token) {
+        sessionRef.current = storedAuth.session;
+        tokenRef.current = storedAuth.token;
+        setSessionState(storedAuth.session);
+        loadUserCache(storedAuth.session.id);
+      }
+
+      const headers: Record<string, string> = {};
+      if (storedAuth?.token) {
+        headers.Authorization = `Bearer ${storedAuth.token}`;
+      }
+
+      Promise.all([
+        fetch("/api/services", { cache: "no-store" })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+        storedAuth?.token
+          ? fetch("/api/auth/me", { cache: "no-store", headers })
+              .then((r) => (r.ok ? r.json() : null))
+              .catch(() => null)
+          : Promise.resolve({ session: null }),
+      ]).then(([svcData, meData]) => {
+        if (cancelled) return;
+        if (svcData && Array.isArray(svcData.services)) {
+          setServices(svcData.services);
+        }
+        if (meData && meData.session) {
+          applyAuthenticatedSession(meData.session, meData.session.token);
+          setAuthReady(true);
+          void syncNow(true);
+        } else {
+          if (storedAuth?.token) {
+            removeLocalKey(AUTH_KEY);
+          }
+          sessionRef.current = null;
+          tokenRef.current = null;
+          setSessionState(null);
+          clearInMemoryUserData();
+          setAuthReady(true);
+        }
+      });
+    });
+
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(frame);
+    };
+  }, [applyAuthenticatedSession, clearInMemoryUserData, loadUserCache, syncNow]);
+
+  // Revision-gated background sync (ONLY when signed in & tab visible)
+  useEffect(() => {
+    if (!session) return;
+    const onFocus = () => {
+      if (Date.now() - lastFocusSyncRef.current < FOCUS_DEBOUNCE_MS) return;
+      lastFocusSyncRef.current = Date.now();
+      void syncNow(false);
+    };
+    window.addEventListener("focus", onFocus);
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void syncNow(false);
+      }
+    }, POLL_INTERVAL_MS);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      window.clearInterval(interval);
+    };
+  }, [session, syncNow]);
+
+  // Global Cmd/Ctrl+K shortcut for Command Palette
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCommandOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const setSession = useCallback(
+    (next: UserSession | null) => {
+      if (!next) {
+        sessionRef.current = null;
+        tokenRef.current = null;
+        removeLocalKey(AUTH_KEY);
+        setSessionState(null);
+        clearInMemoryUserData();
+        return;
+      }
+      applyAuthenticatedSession(next, next.token);
+      void syncNow(true);
+    },
+    [applyAuthenticatedSession, clearInMemoryUserData, syncNow]
+  );
+
+  const signIn = useCallback(
+    async (
+      email: string,
+      password: string
+    ): Promise<{ ok: true; session: UserSession } | { ok: false; error: string }> => {
+      try {
+        const res = await fetch("/api/auth/signin", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email, password }),
+        });
+        const data = (await res.json()) as {
+          session?: UserSession;
+          token?: string;
+          error?: string;
+        };
+        if (!res.ok || !data.session || !data.token) {
+          return { ok: false, error: data.error ?? "Incorrect email or password." };
+        }
+        clearInMemoryUserData();
+        applyAuthenticatedSession(data.session, data.token);
+        await syncNow(true);
+        return { ok: true, session: data.session };
+      } catch {
+        return { ok: false, error: "Network error. Please try again." };
+      }
+    },
+    [applyAuthenticatedSession, clearInMemoryUserData, syncNow]
+  );
+
+  const signUp = useCallback(
+    async (
+      name: string,
+      email: string,
+      password: string,
+      nextRole: UserRole
+    ): Promise<{ ok: true; session: UserSession } | { ok: false; error: string }> => {
+      try {
+        const res = await fetch("/api/auth/signup", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name, email, password, role: nextRole }),
+        });
+        const data = (await res.json()) as {
+          session?: UserSession;
+          token?: string;
+          error?: string;
+        };
+        if (!res.ok || !data.session || !data.token) {
+          return { ok: false, error: data.error ?? "Could not create account." };
+        }
+        clearInMemoryUserData();
+        applyAuthenticatedSession(data.session, data.token);
+        await syncNow(true);
+        return { ok: true, session: data.session };
+      } catch {
+        return { ok: false, error: "Network error. Please try again." };
+      }
+    },
+    [applyAuthenticatedSession, clearInMemoryUserData, syncNow]
+  );
+
+  const continueAsGuest = useCallback(
+    async (nextRole: UserRole = "doer"): Promise<UserSession> => {
+      const existingGuestId =
+        sessionRef.current?.isGuest ? sessionRef.current.id : undefined;
+      try {
+        const res = await fetch("/api/auth/guest", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ role: nextRole, existingGuestId }),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as {
+            session: UserSession;
+            token: string;
+          };
+          clearInMemoryUserData();
+          applyAuthenticatedSession(data.session, data.token);
+          await syncNow(true);
+          return data.session;
+        }
+      } catch {
+        // Fallback below
+      }
+      const fallback: UserSession = {
+        id: existingGuestId ?? `guest-${Date.now().toString(36)}`,
+        email: "guest@local",
+        name: "Guest",
+        role: nextRole,
+        isGuest: true,
+        signedInAt: new Date().toISOString(),
+      };
+      setSessionState(fallback);
+      sessionRef.current = fallback;
+      return fallback;
+    },
+    [applyAuthenticatedSession, clearInMemoryUserData, syncNow]
+  );
+
+  // Registered accounts keep a fixed role; only guests can toggle role
+  const setRole = useCallback(
+    (nextRole: UserRole) => {
+      if (!sessionRef.current?.isGuest) {
+        return;
+      }
+      void continueAsGuest(nextRole);
+    },
+    [continueAsGuest]
+  );
+
+  const signOut = useCallback(async () => {
+    try {
+      await fetch("/api/auth/signout", { method: "POST" });
+    } catch {
+      // Ignore network errors on sign out
+    }
+    sessionRef.current = null;
+    tokenRef.current = null;
+    removeLocalKey(AUTH_KEY);
+    setSessionState(null);
+    clearInMemoryUserData();
+  }, [clearInMemoryUserData]);
+
+  const updateSettings = useCallback((patch: Partial<AppSettings>) => {
+    setSettingsState((prev) => {
+      const next = { ...prev, ...patch };
+      saveSettings(next);
+      if (patch.theme !== undefined) {
+        applyThemeToDom(patch.theme);
+      }
+      return next;
+    });
+  }, []);
+
+  const setTheme = useCallback(
+    (theme: ThemeMode) => {
+      updateSettings({ theme });
+    },
+    [updateSettings]
+  );
+
+  const syncBrief = useCallback(
+    async (brief: Brief): Promise<boolean> => {
+      if (!sessionRef.current) return false;
+      const stamped: Brief = {
+        ...brief,
+        ownerId: brief.ownerId ?? sessionRef.current.id,
+        ownerRole: brief.ownerRole ?? brief.roleOrigin ?? sessionRef.current.role,
+        giverId:
+          brief.giverId ??
+          ((brief.ownerRole ?? brief.roleOrigin ?? sessionRef.current.role) === "giver"
+            ? brief.ownerId ?? sessionRef.current.id
+            : undefined),
+        updatedAt: new Date().toISOString(),
+      };
+
+      const prevBriefs = briefsRef.current;
+      const idx = prevBriefs.findIndex((b) => b.id === stamped.id);
+      const optimistic =
         idx >= 0
-          ? prev.map((b, i) => (i === idx ? saved : b))
-          : [saved, ...prev];
-      briefsRef.current = next;
-      return next;
-    });
-    void fetch(`/api/briefs/${encodeURIComponent(saved.id)}`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(saved),
-    }).catch(() => {});
-  }, []);
+          ? prevBriefs.map((b, i) => (i === idx ? stamped : b))
+          : [stamped, ...prevBriefs];
+      applyBriefsIfChanged(optimistic);
 
-  const removeBrief = useCallback((id: string) => {
-    deletedBriefIdsRef.current.add(id);
-    deleteLocalBrief(id);
-    setBriefs((prev) => {
-      const next = prev.filter((b) => b.id !== id);
-      briefsRef.current = next;
-      return next;
-    });
-    void fetch(`/api/briefs/${encodeURIComponent(id)}`, {
-      method: "DELETE",
-    }).catch(() => {});
-  }, []);
+      markMutationStart();
+      try {
+        const res = await fetch(`/api/briefs/${encodeURIComponent(stamped.id)}`, {
+          method: "PUT",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify(stamped),
+        });
+        if (!res.ok) {
+          const data = (await res.json().catch(() => ({}))) as { error?: string };
+          applyBriefsIfChanged(prevBriefs);
+          showToast(data.error ?? "Could not save brief", "warning");
+          return false;
+        }
+        const data = (await res.json()) as { brief: Brief; rev?: number };
+        if (typeof data.rev === "number") lastRevRef.current = data.rev;
+        const latest = briefsRef.current;
+        const nextList = latest.some((b) => b.id === data.brief.id)
+          ? latest.map((b) => (b.id === data.brief.id ? data.brief : b))
+          : [data.brief, ...latest];
+        applyBriefsIfChanged(nextList);
+        return true;
+      } catch {
+        return false;
+      } finally {
+        markMutationEnd();
+      }
+    },
+    [authHeaders, applyBriefsIfChanged, markMutationStart, markMutationEnd, showToast]
+  );
 
-  const restoreBrief = useCallback((brief: Brief) => {
-    deletedBriefIdsRef.current.delete(brief.id);
-    restoreDeletedBrief(brief);
-    setBriefs((prev) => {
-      if (prev.some((b) => b.id === brief.id)) return prev;
-      const next = [brief, ...prev];
-      briefsRef.current = next;
-      return next;
-    });
-    void fetch("/api/briefs", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(brief),
-    }).catch(() => {});
-  }, []);
+  const removeBrief = useCallback(
+    async (id: string): Promise<boolean> => {
+      const prevBriefs = briefsRef.current;
+      applyBriefsIfChanged(prevBriefs.filter((b) => b.id !== id));
+
+      markMutationStart();
+      try {
+        const res = await fetch(`/api/briefs/${encodeURIComponent(id)}`, {
+          method: "DELETE",
+          headers: authHeaders(),
+        });
+        if (!res.ok) {
+          const data = (await res.json().catch(() => ({}))) as { error?: string };
+          applyBriefsIfChanged(prevBriefs);
+          showToast(data.error ?? "Could not delete brief", "warning");
+          return false;
+        }
+        const data = (await res.json().catch(() => ({}))) as { rev?: number };
+        if (typeof data.rev === "number") lastRevRef.current = data.rev;
+        return true;
+      } catch {
+        applyBriefsIfChanged(prevBriefs);
+        return false;
+      } finally {
+        markMutationEnd();
+      }
+    },
+    [authHeaders, applyBriefsIfChanged, markMutationStart, markMutationEnd, showToast]
+  );
+
+  const restoreBrief = useCallback(
+    async (brief: Brief) => {
+      await syncBrief(brief);
+    },
+    [syncBrief]
+  );
 
   const toggleBookmark = useCallback((serviceId: string) => {
     setBookmarks((prev) => {
       const next = prev.includes(serviceId)
         ? prev.filter((id) => id !== serviceId)
         : [...prev, serviceId];
-      writeLocalJson(BOOKMARKS_KEY, next);
+      if (sessionRef.current) {
+        writeLocalJson(userKey(sessionRef.current.id, "bookmarks"), next);
+      }
       return next;
     });
   }, []);
 
   const mergeThread = useCallback(
     (thread: ConversationThread) => {
-      persistThreads((prev) => mergeThreadLists(prev, [thread]));
+      const cur = threadsRef.current;
+      const idx = cur.findIndex((t) => t.id === thread.id);
+      const next =
+        idx >= 0 ? cur.map((t, i) => (i === idx ? thread : t)) : [thread, ...cur];
+      applyThreadsIfChanged(next);
     },
-    [persistThreads]
+    [applyThreadsIfChanged]
   );
 
-  const mergeBrief = useCallback((brief: Brief) => {
-    saveLocalBrief(brief);
-    setBriefs((prev) => {
-      const idx = prev.findIndex((b) => b.id === brief.id);
-      if (idx >= 0) {
-        const next = [...prev];
-        next[idx] = brief;
-        return next;
-      }
-      return [brief, ...prev];
-    });
-  }, []);
+  const mergeBrief = useCallback(
+    (brief: Brief) => {
+      const cur = briefsRef.current;
+      const idx = cur.findIndex((b) => b.id === brief.id);
+      const next =
+        idx >= 0 ? cur.map((b, i) => (i === idx ? brief : b)) : [brief, ...cur];
+      applyBriefsIfChanged(next);
+    },
+    [applyBriefsIfChanged]
+  );
 
   const placeOrder = useCallback(
     async (input: {
@@ -757,31 +909,49 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       attachments?: string[];
       asDraft?: boolean;
     }): Promise<MarketplaceOrder | null> => {
+      markMutationStart();
       try {
         const res = await fetch("/api/orders", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: authHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({
             mode: "checkout",
             clientName: session?.name || "Client",
             ...input,
           }),
         });
-        if (!res.ok) return null;
         const data = (await res.json()) as {
-          order: MarketplaceOrder;
+          order?: MarketplaceOrder;
           thread?: ConversationThread;
           brief?: Brief;
+          rev?: number;
+          error?: string;
         };
-        persistOrders((prev) => [data.order, ...prev]);
+        if (!res.ok || !data.order) {
+          showToast(data.error ?? "Could not create order", "warning");
+          return null;
+        }
+        if (typeof data.rev === "number") lastRevRef.current = data.rev;
+        applyOrdersIfChanged([data.order, ...ordersRef.current.filter((o) => o.id !== data.order!.id)]);
         if (data.thread) mergeThread(data.thread);
         if (data.brief) mergeBrief(data.brief);
         return data.order;
       } catch {
         return null;
+      } finally {
+        markMutationEnd();
       }
     },
-    [session, persistOrders, mergeThread, mergeBrief]
+    [
+      session,
+      authHeaders,
+      applyOrdersIfChanged,
+      mergeThread,
+      mergeBrief,
+      markMutationStart,
+      markMutationEnd,
+      showToast,
+    ]
   );
 
   const startProjectFromBrief = useCallback(
@@ -806,14 +976,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         briefsRef.current.find((b) => b.id === input.briefId);
       const sellerName =
         input.sellerName?.trim() ||
-        (session?.isGuest ? "Assigned Doer" : session?.name || "Assigned Doer");
+        (session?.isGuest ? "Task Doer" : session?.name || "Task Doer");
       const clientName =
         input.clientName?.trim() || currentBrief?.clientName || "Client";
 
+      markMutationStart();
       try {
         const res = await fetch("/api/orders", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: authHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({
             mode: input.mode,
             briefId: input.briefId,
@@ -827,163 +998,42 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             briefSnapshot: currentBrief,
           }),
         });
-        if (res.ok) {
-          const data = (await res.json()) as {
-            order: MarketplaceOrder;
-            thread?: ConversationThread;
-            brief?: Brief;
-          };
-          persistOrders((prev) => mergeOrderLists(prev, [data.order]));
-          if (data.thread) mergeThread(data.thread);
-          if (data.brief) mergeBrief(data.brief);
-          return data;
-        }
-      } catch {
-        // Fallback locally below so Start Project / Send Proposal never fails
-      }
-
-      const suffix = Math.floor(4100 + Math.random() * 890);
-      const orderId = `ord-${Date.now().toString(36)}-${suffix}`;
-      const isProposal = input.mode === "send_proposal";
-      const dueDate = new Date(
-        Date.now() + input.deliveryDays * 24 * 60 * 60 * 1000
-      ).toLocaleDateString([], { month: "short", day: "numeric" });
-      const milestones = input.milestones ?? [];
-      const order: MarketplaceOrder = {
-        id: orderId,
-        code: `#BR-${suffix}`,
-        serviceId: services[0]?.id ?? "nextjs-stripe-saas",
-        title: input.title,
-        sellerName,
-        sellerAvatar: ASSETS.avatarLiam,
-        clientName,
-        clientAvatar: ASSETS.avatarClient,
-        image: services[0]?.image ?? ASSETS.serviceWebdev,
-        tierLabel: isProposal ? "Proposal" : "Direct Brief",
-        status: isProposal ? "proposed" : "active",
-        statusLabel: isProposal ? "Proposal Sent" : "In Progress",
-        dueLabel: `Due ${dueDate}`,
-        price: Math.round(input.price),
-        revisionsLeft: "3 of 3",
-        briefId: input.briefId,
-        briefTitle: currentBrief?.title ?? input.title,
-        milestones,
-        deliveries: [],
-        createdAt: new Date().toISOString(),
-      };
-
-      const existingThread = threadsRef.current.find(
-        (t) => t.briefId === input.briefId
-      );
-      const threadId =
-        existingThread?.id ??
-        `thread-${input.briefId
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/g, "-")
-          .slice(0, 28)}-${Date.now().toString(36).slice(-4)}`;
-      const noteText = input.proposalNote?.trim();
-      const msgText = isProposal
-        ? `Sent proposal for "${order.title}" ($${order.price}, ${input.deliveryDays} days).${noteText ? `\n\n${noteText}` : ""}`
-        : `Started working on "${order.title}" (${order.code}).`;
-      const newMsg: ChatMessage = {
-        id: `m-${Date.now().toString(36)}`,
-        sender: "them",
-        senderRole: "doer",
-        senderName: sellerName,
-        text: msgText,
-        time: formatNowTime(),
-        offer: isProposal
-          ? {
-              id: `offer-${Date.now().toString(36)}`,
-              title: order.title,
-              price: order.price,
-              deliveryDays: input.deliveryDays,
-              note: noteText || undefined,
-              status: "pending",
-              accepted: false,
-              orderId: order.id,
-              briefId: input.briefId,
-            }
-          : undefined,
-        linkedBrief: currentBrief
-          ? {
-              id: currentBrief.id,
-              title: currentBrief.title,
-              openCount: currentBrief.items.filter(
-                (i) => i.blocking && i.status !== "confirmed" && !i.outOfScope
-              ).length,
-            }
-          : undefined,
-      };
-      const thread: ConversationThread = existingThread
-        ? {
-            ...existingThread,
-            orderId: order.id,
-            clientName,
-            name: sellerName,
-            messages: [...existingThread.messages, newMsg],
-            preview: isProposal
-              ? `Proposal: $${order.price} · ${input.deliveryDays}d`
-              : msgText.slice(0, 64),
-            lastTimestamp: "Just now",
-            unread: true,
-            unreadBy: "giver",
-          }
-        : {
-            id: threadId,
-            name: sellerName,
-            avatar: ASSETS.avatarLiam,
-            clientName,
-            clientAvatar: ASSETS.avatarClient,
-            statusText: "Brief project thread",
-            lastTimestamp: "Just now",
-            preview: isProposal
-              ? `Proposal: $${order.price} · ${input.deliveryDays}d`
-              : msgText.slice(0, 64),
-            unread: true,
-            unreadBy: "giver",
-            isSpecialist: false,
-            orderId: order.id,
-            briefId: input.briefId,
-            messages: [newMsg],
-          };
-
-      let updatedBrief: Brief | undefined;
-      if (currentBrief) {
-        updatedBrief = {
-          ...currentBrief,
-          linkedOrderId: order.id,
-          linkedThreadId: thread.id,
-          doerName: sellerName,
-          clientName,
-          proposal: isProposal
-            ? {
-                id: `prop-${order.id}`,
-                orderId: order.id,
-                code: order.code,
-                title: order.title,
-                price: order.price,
-                deliveryDays: input.deliveryDays,
-                note: noteText || undefined,
-                doerName: sellerName,
-                clientName,
-                milestones,
-                status: "pending",
-                createdAt: order.createdAt || new Date().toISOString(),
-              }
-            : currentBrief.proposal
-              ? { ...currentBrief.proposal, orderId: order.id, status: "accepted" }
-              : undefined,
-          updatedAt: new Date().toISOString(),
+        const data = (await res.json()) as {
+          order?: MarketplaceOrder;
+          thread?: ConversationThread;
+          brief?: Brief;
+          rev?: number;
+          error?: string;
         };
-        syncBrief(updatedBrief);
+        if (!res.ok || !data.order) {
+          showToast(data.error ?? "Could not start project", "warning");
+          return null;
+        }
+        if (typeof data.rev === "number") lastRevRef.current = data.rev;
+        applyOrdersIfChanged([
+          data.order,
+          ...ordersRef.current.filter((o) => o.id !== data.order!.id),
+        ]);
+        if (data.thread) mergeThread(data.thread);
+        if (data.brief) mergeBrief(data.brief);
+        return { order: data.order, thread: data.thread, brief: data.brief };
+      } catch {
+        showToast("Network error — try again", "error");
+        return null;
+      } finally {
+        markMutationEnd();
       }
-
-      persistOrders((prev) => mergeOrderLists(prev, [order]));
-      mergeThread(thread);
-      return { order, thread, brief: updatedBrief };
     },
-    [session, services, persistOrders, mergeThread, mergeBrief, syncBrief]
+    [
+      session,
+      authHeaders,
+      applyOrdersIfChanged,
+      mergeThread,
+      mergeBrief,
+      markMutationStart,
+      markMutationEnd,
+      showToast,
+    ]
   );
 
   const updateOrderStatus = useCallback(
@@ -999,29 +1049,50 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         deliveryAttachments?: ChatAttachment[];
       }
     ): Promise<MarketplaceOrder | null> => {
+      markMutationStart();
       try {
         const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}`, {
           method: "PATCH",
-          headers: { "Content-Type": "application/json" },
+          headers: authHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({ action, ...patch }),
         });
-        if (!res.ok) return null;
         const data = (await res.json()) as {
-          order: MarketplaceOrder;
+          order?: MarketplaceOrder;
           threads?: ConversationThread[];
+          brief?: Brief;
+          rev?: number;
+          error?: string;
         };
-        persistOrders((prev) =>
-          prev.map((o) => (o.id === data.order.id ? data.order : o))
+        if (!res.ok || !data.order) {
+          showToast(data.error ?? "Action not permitted", "warning");
+          return null;
+        }
+        if (typeof data.rev === "number") lastRevRef.current = data.rev;
+        applyOrdersIfChanged(
+          ordersRef.current.map((o) => (o.id === data.order!.id ? data.order! : o))
         );
         if (Array.isArray(data.threads)) {
-          persistThreads((prev) => mergeThreadLists(prev, data.threads!));
+          applyThreadsIfChanged(data.threads);
+        }
+        if (data.brief) {
+          mergeBrief(data.brief);
         }
         return data.order;
       } catch {
         return null;
+      } finally {
+        markMutationEnd();
       }
     },
-    [persistOrders, persistThreads]
+    [
+      authHeaders,
+      applyOrdersIfChanged,
+      applyThreadsIfChanged,
+      mergeBrief,
+      markMutationStart,
+      markMutationEnd,
+      showToast,
+    ]
   );
 
   const acceptBriefProposal = useCallback(
@@ -1029,11 +1100,34 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       brief: Brief
     ): Promise<{
       order: MarketplaceOrder;
-      thread: ConversationThread;
+      thread?: ConversationThread;
       brief: Brief;
     } | null> => {
       const proposal = brief.proposal;
       if (!proposal) return null;
+
+      const existingOrder = proposal.orderId
+        ? ordersRef.current.find((o) => o.id === proposal.orderId)
+        : ordersRef.current.find(
+            (o) => o.briefId === brief.id && o.status === "proposed"
+          );
+
+      if (existingOrder) {
+        const updated = await updateOrderStatus(existingOrder.id, "accept_proposal");
+        if (!updated) return null;
+        const thread = threadsRef.current.find(
+          (t) => t.orderId === updated.id || t.briefId === brief.id
+        );
+        const latestBrief =
+          briefsRef.current.find((b) => b.id === brief.id) ?? {
+            ...brief,
+            linkedOrderId: updated.id,
+            assignedDoerId: updated.doerId,
+            doerName: updated.sellerName,
+            proposal: { ...proposal, status: "accepted" as const },
+          };
+        return { order: updated, thread, brief: latestBrief };
+      }
 
       const clientName =
         brief.clientName ||
@@ -1041,68 +1135,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         (session && !session.isGuest && session.name !== proposal.doerName
           ? session.name
           : "Client");
-      const acceptedBrief: Brief = {
-        ...brief,
-        clientName,
-        doerName: proposal.doerName,
-        proposal: { ...proposal, status: "accepted", clientName },
-        updatedAt: new Date().toISOString(),
-      };
-
-      const existingOrder = proposal.orderId
-        ? ordersRef.current.find((o) => o.id === proposal.orderId)
-        : ordersRef.current.find((o) => o.briefId === brief.id);
-
-      if (existingOrder) {
-        const updatedOrder =
-          existingOrder.status === "proposed"
-            ? (await updateOrderStatus(existingOrder.id, "accept_proposal")) ?? {
-                ...existingOrder,
-                status: "active" as const,
-                statusLabel: "In Progress",
-              }
-            : existingOrder;
-        persistOrders((prev) => mergeOrderLists(prev, [updatedOrder]));
-        const thread =
-          threadsRef.current.find(
-            (t) => t.orderId === updatedOrder.id || t.briefId === brief.id
-          ) ??
-          ({
-            id:
-              brief.linkedThreadId ??
-              `thread-${brief.id.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 28)}-${Date.now().toString(36).slice(-4)}`,
-            name: proposal.doerName,
-            avatar: ASSETS.avatarLiam,
-            clientName,
-            clientAvatar: ASSETS.avatarClient,
-            statusText: "Brief project thread",
-            lastTimestamp: "Just now",
-            preview: `Accepted proposal · ${updatedOrder.code}`,
-            unread: false,
-            unreadBy: null,
-            isSpecialist: false,
-            orderId: updatedOrder.id,
-            briefId: brief.id,
-            messages: [
-              {
-                id: `m-${Date.now().toString(36)}-acc`,
-                sender: "me",
-                senderRole: "giver",
-                senderName: clientName,
-                text: `Accepted proposal for "${proposal.title}" ($${proposal.price}, ${proposal.deliveryDays} days). Ready to start.`,
-                time: formatNowTime(),
-              },
-            ],
-          } satisfies ConversationThread);
-        mergeThread(thread);
-        const finalBrief: Brief = {
-          ...acceptedBrief,
-          linkedOrderId: updatedOrder.id,
-          linkedThreadId: thread.id,
-        };
-        syncBrief(finalBrief);
-        return { order: updatedOrder, thread, brief: finalBrief };
-      }
 
       const started = await startProjectFromBrief({
         mode: "start_now",
@@ -1113,52 +1145,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         sellerName: proposal.doerName,
         clientName,
         milestones: proposal.milestones,
-        briefOverride: acceptedBrief,
+        briefOverride: {
+          ...brief,
+          clientName,
+          proposal: { ...proposal, status: "accepted", clientName },
+        },
       });
       if (!started) return null;
-
-      const ensuredThread =
-        started.thread ??
-        ({
-          id: `thread-${brief.id.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 28)}-${Date.now().toString(36).slice(-4)}`,
-          name: proposal.doerName,
-          avatar: ASSETS.avatarLiam,
-          clientName,
-          clientAvatar: ASSETS.avatarClient,
-          statusText: "Brief project thread",
-          lastTimestamp: "Just now",
-          preview: `Accepted proposal · ${started.order.code}`,
-          unread: false,
-          unreadBy: null,
-          isSpecialist: false,
-          orderId: started.order.id,
-          briefId: brief.id,
-          messages: [],
-        } satisfies ConversationThread);
-
-      const finalBrief: Brief = {
-        ...(started.brief ?? acceptedBrief),
-        linkedOrderId: started.order.id,
-        linkedThreadId: ensuredThread.id,
-        proposal: {
-          ...proposal,
-          orderId: started.order.id,
-          status: "accepted",
-          clientName,
-        },
-        updatedAt: new Date().toISOString(),
+      return {
+        order: started.order,
+        thread: started.thread,
+        brief: started.brief ?? brief,
       };
-      syncBrief(finalBrief);
-      return { order: started.order, thread: ensuredThread, brief: finalBrief };
     },
-    [
-      session,
-      persistOrders,
-      mergeThread,
-      startProjectFromBrief,
-      syncBrief,
-      updateOrderStatus,
-    ]
+    [session, updateOrderStatus, startProjectFromBrief]
   );
 
   const sendThreadMessage = useCallback(
@@ -1181,7 +1181,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         questionsCard?: ChatQuestionsCard;
       }
     ): Promise<ConversationThread | null> => {
-      const effectiveRole = input.senderRole ?? role;
+      const currentUser = sessionRef.current;
+      if (!currentUser) return null;
+
       const existingThread = threadsRef.current.find((t) => t.id === threadId);
       const clientMessageId = `m-${Date.now().toString(36)}-${Math.random()
         .toString(36)
@@ -1202,18 +1204,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
       if (!fallbackText) return existingThread ?? null;
 
-      const senderName =
-        input.senderName?.trim() ||
-        (session?.isGuest ? undefined : session?.name?.trim()) ||
-        (effectiveRole === "giver"
-          ? existingThread?.clientName || "Client"
-          : existingThread?.name || "Assigned Doer");
-
       const optimisticMessage: ChatMessage = {
         id: clientMessageId,
-        sender: effectiveRole === "giver" ? "me" : "them",
-        senderRole: effectiveRole,
-        senderName,
+        sender: currentUser.role === "giver" ? "me" : "them",
+        senderId: currentUser.id,
+        senderRole: currentUser.role,
+        senderName: currentUser.name,
         text: fallbackText,
         time: formatNowTime(),
         attachment: input.attachment,
@@ -1223,6 +1219,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               title: input.offer.title,
               price: input.offer.price,
               deliveryDays: input.offer.deliveryDays,
+              note: input.offer.note,
               status: "pending",
               accepted: false,
               briefId: input.offer.briefId ?? existingThread?.briefId,
@@ -1233,103 +1230,74 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         questionsCard: input.questionsCard,
       };
 
-      const preview = input.offer
-        ? `Custom offer: $${input.offer.price}`
-        : input.questionsCard
-          ? `${input.questionsCard.openCount} questions sent`
-          : input.linkedBrief
-            ? `Brief: ${input.linkedBrief.title}`
-            : input.delivery
-              ? `Delivery · ${input.delivery.orderCode}`
-              : fallbackText.slice(0, 64);
-
-      // Instant optimistic update + localStorage persistence
-      let optimisticThread: ConversationThread | undefined;
-      persistThreads((prev) => {
-        const idx = prev.findIndex((t) => t.id === threadId);
-        if (idx >= 0) {
-          const next = [...prev];
-          optimisticThread = {
-            ...next[idx],
-            messages: [...next[idx].messages, optimisticMessage],
-            preview,
-            lastTimestamp: "Just now",
-            unread: false,
-            unreadBy: null,
-          };
-          next[idx] = optimisticThread;
-          return next;
-        }
-        optimisticThread = {
-          id: threadId,
-          name: "Assigned Doer",
-          avatar: ASSETS.avatarMaya,
-          clientName: "Client",
-          clientAvatar: ASSETS.avatarClient,
-          statusText: "Online",
+      const prevThreads = threadsRef.current;
+      if (existingThread) {
+        mergeThread({
+          ...existingThread,
+          messages: [...existingThread.messages, optimisticMessage],
+          preview: fallbackText.slice(0, 64),
           lastTimestamp: "Just now",
-          preview,
           unread: false,
           unreadBy: null,
-          isSpecialist: true,
-          messages: [optimisticMessage],
-        };
-        return [optimisticThread, ...prev];
-      });
+        });
+      }
 
-      const snapshot = buildThreadSnapshot(existingThread ?? optimisticThread);
-
+      markMutationStart();
       try {
         const res = await fetch(
           `/api/threads/${encodeURIComponent(threadId)}/messages`,
           {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: authHeaders({ "Content-Type": "application/json" }),
             body: JSON.stringify({
               ...input,
               clientMessageId,
               text: fallbackText,
-              senderRole: effectiveRole,
-              senderName,
-              threadSnapshot: snapshot,
             }),
           }
         );
-        if (res.ok) {
-          const data = (await res.json()) as { thread: ConversationThread };
-          mergeThread(data.thread);
-          return data.thread;
+        const data = (await res.json()) as {
+          thread?: ConversationThread;
+          rev?: number;
+          error?: string;
+        };
+        if (!res.ok || !data.thread) {
+          applyThreadsIfChanged(prevThreads);
+          showToast(data.error ?? "Could not send message", "warning");
+          return null;
         }
+        if (typeof data.rev === "number") lastRevRef.current = data.rev;
+        mergeThread(data.thread);
+        return data.thread;
       } catch {
-        // Keep optimistic message locally
+        applyThreadsIfChanged(prevThreads);
+        return null;
+      } finally {
+        markMutationEnd();
       }
-      return optimisticThread ?? null;
     },
-    [role, session, persistThreads, mergeThread]
+    [authHeaders, applyThreadsIfChanged, mergeThread, markMutationStart, markMutationEnd, showToast]
   );
 
   const markThreadRead = useCallback(
-    async (threadId: string, readerRole?: UserRole) => {
-      const targetRole = readerRole ?? role;
-      persistThreads((prev) =>
-        prev.map((t) => {
-          if (t.id !== threadId) return t;
-          if (!t.unreadBy || t.unreadBy === targetRole || t.unreadBy === "both") {
-            return { ...t, unread: false, unreadBy: null };
-          }
-          return t;
-        })
-      );
+    async (threadId: string) => {
+      const target = threadsRef.current.find((t) => t.id === threadId);
+      if (!target || !target.unread) return;
+      mergeThread({ ...target, unread: false, unreadBy: null });
       try {
-        await fetch(
-          `/api/threads/${encodeURIComponent(threadId)}/messages?role=${encodeURIComponent(targetRole)}`,
-          { method: "PATCH" }
+        const res = await fetch(
+          `/api/threads/${encodeURIComponent(threadId)}/messages`,
+          { method: "PATCH", headers: authHeaders() }
         );
+        if (res.ok) {
+          const data = (await res.json()) as { rev?: number };
+          if (typeof data.rev === "number") lastRevRef.current = data.rev;
+        }
       } catch {
         // ignore
       }
     },
-    [role, persistThreads]
+    [authHeaders, mergeThread]
   );
 
   const respondToOffer = useCallback(
@@ -1338,48 +1306,52 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       messageId: string,
       action: "accept" | "decline"
     ): Promise<{ thread: ConversationThread; order?: MarketplaceOrder } | null> => {
-      const snapshot = buildThreadSnapshot(
-        threadsRef.current.find((t) => t.id === threadId)
-      );
+      markMutationStart();
       try {
         const res = await fetch(
           `/api/threads/${encodeURIComponent(threadId)}/accept-offer`,
           {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              messageId,
-              action,
-              responderRole: role,
-              threadSnapshot: snapshot,
-            }),
+            headers: authHeaders({ "Content-Type": "application/json" }),
+            body: JSON.stringify({ messageId, action }),
           }
         );
-        if (!res.ok) return null;
         const data = (await res.json()) as {
-          thread: ConversationThread;
+          thread?: ConversationThread;
           order?: MarketplaceOrder;
           brief?: Brief;
+          rev?: number;
+          error?: string;
         };
+        if (!res.ok || !data.thread) {
+          showToast(data.error ?? "Could not respond to offer", "warning");
+          return null;
+        }
+        if (typeof data.rev === "number") lastRevRef.current = data.rev;
         mergeThread(data.thread);
         if (data.order) {
-          persistOrders((prev) => {
-            const idx = prev.findIndex((o) => o.id === data.order!.id);
-            if (idx >= 0) {
-              const next = [...prev];
-              next[idx] = data.order!;
-              return next;
-            }
-            return [data.order!, ...prev];
-          });
+          applyOrdersIfChanged([
+            data.order,
+            ...ordersRef.current.filter((o) => o.id !== data.order!.id),
+          ]);
         }
         if (data.brief) mergeBrief(data.brief);
-        return data;
+        return { thread: data.thread, order: data.order };
       } catch {
         return null;
+      } finally {
+        markMutationEnd();
       }
     },
-    [role, mergeThread, persistOrders, mergeBrief]
+    [
+      authHeaders,
+      applyOrdersIfChanged,
+      mergeThread,
+      mergeBrief,
+      markMutationStart,
+      markMutationEnd,
+      showToast,
+    ]
   );
 
   const acceptCustomOffer = useCallback(
@@ -1394,76 +1366,39 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
 
   const triggerSpecialistReply = useCallback(
-    async (
-      threadId: string,
-      senderRole?: UserRole
-    ): Promise<ConversationThread | null> => {
-      const effectiveSender: UserRole = senderRole ?? role;
-      const responderRole: UserRole =
-        effectiveSender === "doer" ? "giver" : "doer";
-      const currentThread = threadsRef.current.find((t) => t.id === threadId);
-      const snapshot = buildThreadSnapshot(currentThread);
+    async (threadId: string): Promise<ConversationThread | null> => {
+      const current = threadsRef.current.find((t) => t.id === threadId);
+      // Never auto-reply in direct human-to-human chats
+      if (!current || !current.isSpecialist) return null;
 
       try {
-        const headers: Record<string, string> = {
-          "Content-Type": "application/json",
-        };
+        const extra: Record<string, string> = { "Content-Type": "application/json" };
         if (settings.geminiApiKey?.trim()) {
-          headers["x-gemini-key"] = settings.geminiApiKey.trim();
+          extra["x-gemini-key"] = settings.geminiApiKey.trim();
         }
         const res = await fetch(
           `/api/threads/${encodeURIComponent(threadId)}/reply`,
           {
             method: "POST",
-            headers,
-            body: JSON.stringify({
-              senderRole: effectiveSender,
-              threadSnapshot: snapshot,
-            }),
+            headers: authHeaders(extra),
+            body: JSON.stringify({}),
           }
         );
-        if (res.ok) {
-          const data = (await res.json()) as { thread: ConversationThread };
-          mergeThread(data.thread);
-          return data.thread;
-        }
+        if (!res.ok) return null;
+        const data = (await res.json()) as {
+          thread?: ConversationThread;
+          skipped?: boolean;
+          rev?: number;
+        };
+        if (data.skipped || !data.thread) return null;
+        if (typeof data.rev === "number") lastRevRef.current = data.rev;
+        mergeThread(data.thread);
+        return data.thread;
       } catch {
-        // Offline local fallback below
+        return null;
       }
-
-      if (!currentThread) return null;
-      const localReply: ChatMessage = {
-        id: `m-${Date.now().toString(36)}-rep`,
-        sender: responderRole === "doer" ? "them" : "me",
-        senderRole: responderRole,
-        senderName:
-          responderRole === "doer"
-            ? currentThread.name
-            : currentThread.clientName || "Claire",
-        text:
-          responderRole === "giver"
-            ? "Got your message — aligned on next steps. Let me know if anything needs sign-off."
-            : "Received — I'll review this and follow up on the next milestone.",
-        time: formatNowTime(),
-      };
-      let updated: ConversationThread | null = null;
-      persistThreads((prev) =>
-        prev.map((t) => {
-          if (t.id !== threadId) return t;
-          updated = {
-            ...t,
-            messages: [...t.messages, localReply],
-            preview: localReply.text.slice(0, 64),
-            lastTimestamp: "Just now",
-            unread: false,
-            unreadBy: null,
-          };
-          return updated;
-        })
-      );
-      return updated;
     },
-    [role, settings.geminiApiKey, mergeThread, persistThreads]
+    [authHeaders, settings, mergeThread]
   );
 
   const openSellerChat = useCallback(
@@ -1476,59 +1411,35 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       isSpecialist?: boolean;
       initialMessage?: string;
     }): Promise<ConversationThread | null> => {
+      if (!sessionRef.current) return null;
+      markMutationStart();
       try {
         const res = await fetch("/api/threads", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            ...input,
-            senderRole: role,
-          }),
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify(input),
         });
-        if (res.ok) {
-          const data = (await res.json()) as {
-            thread: ConversationThread;
-            brief?: Brief;
-          };
-          mergeThread(data.thread);
-          if (data.brief) mergeBrief(data.brief);
-          return data.thread;
+        const data = (await res.json()) as {
+          thread?: ConversationThread;
+          brief?: Brief;
+          rev?: number;
+          error?: string;
+        };
+        if (!res.ok || !data.thread) {
+          showToast(data.error ?? "Could not open chat", "warning");
+          return null;
         }
+        if (typeof data.rev === "number") lastRevRef.current = data.rev;
+        mergeThread(data.thread);
+        if (data.brief) mergeBrief(data.brief);
+        return data.thread;
       } catch {
-        // Fallback local thread below
+        return null;
+      } finally {
+        markMutationEnd();
       }
-
-      const existing = threadsRef.current.find(
-        (t) =>
-          (input.briefId && t.briefId === input.briefId) ||
-          (input.isSpecialist !== false &&
-            t.name.toLowerCase() === input.sellerName.toLowerCase())
-      );
-      if (existing) return existing;
-
-      const localThread: ConversationThread = {
-        id: `thread-${(input.briefId || input.sellerName)
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/g, "-")
-          .slice(0, 28)}-${Date.now().toString(36).slice(-4)}`,
-        name: input.sellerName || "Assigned Doer",
-        avatar: input.sellerAvatar || ASSETS.avatarLiam,
-        clientName: input.clientName || "Client",
-        clientAvatar: ASSETS.avatarClient,
-        statusText: input.isSpecialist ? "Online" : "Brief project thread",
-        lastTimestamp: "Just now",
-        preview: input.initialMessage?.slice(0, 64) || "New conversation",
-        unread: false,
-        unreadBy: null,
-        isSpecialist: input.isSpecialist ?? true,
-        serviceId: input.serviceId,
-        briefId: input.briefId,
-        messages: [],
-      };
-      persistThreads((prev) => [localThread, ...prev]);
-      return localThread;
     },
-    [role, mergeThread, mergeBrief, persistThreads]
+    [authHeaders, mergeThread, mergeBrief, markMutationStart, markMutationEnd, showToast]
   );
 
   const openBriefChat = useCallback(
@@ -1550,65 +1461,58 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         brief.proposal?.clientName ||
         (role === "giver" && session && !session.isGuest
           ? session.name
-          : `Client (${brief.title.slice(0, 24)})`);
+          : "Client");
 
-      const thread = await openSellerChat({
+      return openSellerChat({
         sellerName: resolvedSeller,
         clientName: resolvedClient,
         briefId: brief.id,
         isSpecialist: false,
         initialMessage,
       });
-      if (thread && brief.linkedThreadId !== thread.id) {
-        syncBrief({
-          ...brief,
-          clientName: brief.clientName || (role === "giver" ? resolvedClient : undefined),
-          doerName: brief.doerName || (role === "doer" ? resolvedSeller : undefined),
-          linkedThreadId: thread.id,
-          updatedAt: new Date().toISOString(),
-        });
-      }
-      return thread;
     },
-    [openSellerChat, role, session, syncBrief]
+    [openSellerChat, role, session]
   );
 
   const resetEverything = useCallback(async () => {
-    deleteAllLocalData();
-    if (typeof window !== "undefined") {
-      window.localStorage.removeItem(THREADS_KEY);
-      window.localStorage.removeItem(ORDERS_KEY);
-      window.localStorage.removeItem(BOOKMARKS_KEY);
-    }
+    const uid = sessionRef.current?.id;
+    markMutationStart();
     try {
-      const res = await fetch("/api/reset", { method: "POST" });
+      const res = await fetch("/api/reset", {
+        method: "POST",
+        headers: authHeaders(),
+      });
       if (res.ok) {
         const data = (await res.json()) as {
           briefs: Brief[];
           services: ServiceItem[];
           orders: MarketplaceOrder[];
           threads: ConversationThread[];
+          rev?: number;
         };
-        setBriefs(data.briefs);
+        if (typeof data.rev === "number") lastRevRef.current = data.rev;
+        applyBriefsIfChanged(data.briefs, uid);
+        applyOrdersIfChanged(data.orders, uid);
+        applyThreadsIfChanged(data.threads, uid);
         setServices(data.services);
-        setOrders(data.orders);
-        setThreads(data.threads);
-        threadsRef.current = data.threads;
-        writeLocalJson(ORDERS_KEY, data.orders);
-        writeLocalJson(THREADS_KEY, data.threads);
       }
     } catch {
-      setBriefs(ensureSeeded());
-      setServices(SEED_SERVICES);
-      setOrders(SEED_ORDERS);
-      setThreads(SEED_THREADS);
-      threadsRef.current = SEED_THREADS;
+      // ignore
+    } finally {
+      markMutationEnd();
+    }
+    if (uid) {
+      removeLocalKey(userKey(uid, "bookmarks"));
     }
     setBookmarks([]);
-    setSessionState(null);
-    setSettingsState({ theme: "system" });
-    applyThemeToDom("system");
-  }, []);
+  }, [
+    authHeaders,
+    applyBriefsIfChanged,
+    applyOrdersIfChanged,
+    applyThreadsIfChanged,
+    markMutationStart,
+    markMutationEnd,
+  ]);
 
   const unreadCount = useMemo(
     () =>
@@ -1627,6 +1531,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       authReady,
       setSession,
       setRole,
+      signIn,
+      signUp,
       continueAsGuest,
       signOut,
       settings,
@@ -1666,6 +1572,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       authReady,
       setSession,
       setRole,
+      signIn,
+      signUp,
       continueAsGuest,
       signOut,
       settings,

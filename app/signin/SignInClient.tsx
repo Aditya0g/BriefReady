@@ -7,7 +7,6 @@ import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { Input } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
 import { useApp } from "@/components/AppProvider";
-import { registerLocalAccount, signInLocalAccount } from "@/lib/storage";
 import type { UserRole } from "@/lib/types";
 
 type AuthMode = "signin" | "signup";
@@ -17,7 +16,7 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 export default function SignInClient() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { session, authReady, setSession, continueAsGuest, showToast } = useApp();
+  const { session, authReady, signIn, signUp, continueAsGuest, showToast } = useApp();
 
   const nextParam = searchParams.get("next");
   const destination =
@@ -50,8 +49,8 @@ export default function SignInClient() {
     e.preventDefault();
     setError(null);
 
-    if (mode === "signup" && name.length > 0 && name.trim().length === 0) {
-      setError("Enter a display name or leave it blank.");
+    if (mode === "signup" && name.trim().length === 0) {
+      setError("Enter your name.");
       return;
     }
     if (!EMAIL_PATTERN.test(email.trim())) {
@@ -67,15 +66,14 @@ export default function SignInClient() {
     try {
       const result =
         mode === "signin"
-          ? await signInLocalAccount(email, password, role)
-          : await registerLocalAccount(email, password, name, role);
+          ? await signIn(email.trim(), password)
+          : await signUp(name.trim(), email.trim(), password, role);
 
       if (!result.ok) {
         setError(result.error);
         return;
       }
 
-      setSession(result.session);
       showToast(
         mode === "signin" ? `Welcome back, ${result.session.name}` : "Account created",
         "success"
@@ -86,10 +84,15 @@ export default function SignInClient() {
     }
   };
 
-  const handleGuest = () => {
-    continueAsGuest(role);
-    showToast(`Guest · ${role === "giver" ? "Giver" : "Doer"}`, "info");
-    router.push(destination);
+  const handleGuest = async (guestRole: UserRole) => {
+    setSubmitting(true);
+    try {
+      await continueAsGuest(guestRole);
+      showToast(`Guest · ${guestRole === "giver" ? "Giver" : "Doer"}`, "info");
+      router.push(destination);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -104,16 +107,18 @@ export default function SignInClient() {
           </h1>
         </div>
 
-        <SegmentedControl<UserRole>
-          ariaLabel="Role"
-          fullWidth
-          value={role}
-          onChange={setRole}
-          options={[
-            { value: "doer", label: "I do tasks" },
-            { value: "giver", label: "I give tasks" },
-          ]}
-        />
+        {mode === "signup" && (
+          <SegmentedControl<UserRole>
+            ariaLabel="Account role"
+            fullWidth
+            value={role}
+            onChange={setRole}
+            options={[
+              { value: "doer", label: "I do tasks" },
+              { value: "giver", label: "I give tasks" },
+            ]}
+          />
+        )}
 
         <form onSubmit={handleSubmit} noValidate className="space-y-3">
           {mode === "signup" && (
@@ -122,7 +127,7 @@ export default function SignInClient() {
               type="text"
               autoComplete="name"
               aria-label="Name"
-              placeholder="Name (optional)"
+              placeholder="Your name"
               value={name}
               onChange={(e) => setName(e.target.value)}
             />
@@ -187,10 +192,25 @@ export default function SignInClient() {
           </Button>
         </form>
 
-        <div className="space-y-2.5 pt-2 border-t border-[var(--separator)]">
-          <Button variant="secondary" className="w-full" onClick={handleGuest}>
-            Continue as Guest
-          </Button>
+        <div className="space-y-2.5 pt-3 border-t border-[var(--separator)]">
+          <div className="grid grid-cols-2 gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={submitting}
+              onClick={() => void handleGuest("doer")}
+            >
+              Guest (Doer)
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={submitting}
+              onClick={() => void handleGuest("giver")}
+            >
+              Guest (Giver)
+            </Button>
+          </div>
 
           <button
             type="button"

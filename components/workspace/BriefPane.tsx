@@ -19,6 +19,7 @@ const SECTION_ORDER: ItemStatus[] = [
 export function BriefPane({
   items,
   activeItemId,
+  readOnly = false,
   onFocusQuote,
   onSaveEdit,
   onApplySuggestion,
@@ -27,6 +28,7 @@ export function BriefPane({
 }: {
   items: BriefItem[];
   activeItemId: string | null;
+  readOnly?: boolean;
   onFocusQuote: (itemId: string) => void;
   onSaveEdit: (itemId: string, nextValue: string, nextStatus: ItemStatus) => void;
   onApplySuggestion: (itemId: string, suggestion: string) => void;
@@ -82,6 +84,7 @@ export function BriefPane({
                   key={item.id}
                   item={item}
                   highlighted={activeItemId === item.id}
+                  readOnly={readOnly}
                   onFocusQuote={onFocusQuote}
                   onSaveEdit={onSaveEdit}
                   onApplySuggestion={onApplySuggestion}
@@ -112,6 +115,7 @@ export function BriefPane({
                 key={item.id}
                 item={item}
                 highlighted={activeItemId === item.id}
+                readOnly={readOnly}
                 onFocusQuote={onFocusQuote}
                 onSaveEdit={onSaveEdit}
                 onApplySuggestion={onApplySuggestion}
