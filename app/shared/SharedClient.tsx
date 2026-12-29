@@ -8,11 +8,14 @@ import {
   ArrowRight,
   CheckCircle2,
   ClipboardEdit,
+  Handshake,
   Loader2,
+  MessageSquare,
   ShieldAlert,
   Wrench,
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
+import { Input } from "@/components/ui/Input";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { useApp } from "@/components/AppProvider";
 import { decodeShareHash } from "@/lib/shareLink";
@@ -28,8 +31,17 @@ import {
 export default function SharedClient() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { session, setRole, continueAsGuest, showToast, briefs, syncBrief } =
-    useApp();
+  const {
+    session,
+    setRole,
+    continueAsGuest,
+    showToast,
+    briefs,
+    syncBrief,
+    openBriefChat,
+    acceptBriefProposal,
+    sendThreadMessage,
+  } = useApp();
 
   const code = searchParams.get("code");
 
@@ -37,6 +49,8 @@ export default function SharedClient() {
   const [error, setError] = useState<string | null>(null);
   const [payload, setPayload] = useState<SharePayload | null>(null);
   const [existingBrief, setExistingBrief] = useState<Brief | null>(null);
+  const [customTitle, setCustomTitle] = useState("");
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -56,9 +70,14 @@ export default function SharedClient() {
           }
           if (!cancelled) {
             setPayload(data.payload);
+            const b = data.payload.brief;
+            setCustomTitle(
+              b.clientName && !b.title.toLowerCase().includes(b.clientName.toLowerCase())
+                ? `${b.clientName} — ${b.title}`
+                : b.title
+            );
             const existing =
-              briefs.find((b) => b.id === data.payload!.brief.id) ??
-              loadBriefById(data.payload.brief.id);
+              briefs.find((item) => item.id === b.id) ?? loadBriefById(b.id);
             setExistingBrief(existing);
           }
         } catch {
@@ -76,9 +95,14 @@ export default function SharedClient() {
         setError(res.error);
       } else {
         setPayload(res.payload);
+        const b = res.payload.brief;
+        setCustomTitle(
+          b.clientName && !b.title.toLowerCase().includes(b.clientName.toLowerCase())
+            ? `${b.clientName} — ${b.title}`
+            : b.title
+        );
         const existing =
-          briefs.find((b) => b.id === res.payload.brief.id) ??
-          loadBriefById(res.payload.brief.id);
+          briefs.find((item) => item.id === b.id) ?? loadBriefById(b.id);
         setExistingBrief(existing);
       }
       setLoading(false);
@@ -123,93 +147,182 @@ export default function SharedClient() {
 
   const { kind, brief } = payload;
   const openCount = countBlockingOpen(brief.items);
-  const recommendedRole = kind === "questions" ? "giver" : "doer";
+  const isProposal = kind === "proposal" && Boolean(brief.proposal);
+  const proposal = brief.proposal;
+  const recommendedRole =
+    kind === "questions" || kind === "proposal" ? "giver" : "doer";
 
-  const handleImport = () => {
+  const ensureRoleSession = () => {
     if (!session) {
       continueAsGuest(recommendedRole);
     } else {
       setRole(recommendedRole);
     }
-
-    if (kind === "answers" && existingBrief) {
-      const incomingByDim = new Map(
-        brief.items.map((i) => [i.dimension.toLowerCase(), i])
-      );
-      const mergedItems = existingBrief.items.map((cur) => {
-        const inc = incomingByDim.get(cur.dimension.toLowerCase());
-        if (!inc) return cur;
-        if (cur.status !== "confirmed" && inc.status === "confirmed") {
-          return {
-            ...cur,
-            value: inc.value,
-            originalQuote: cur.quote ?? cur.originalQuote,
-            quote: inc.quote,
-            quoteSource: inc.quoteSource,
-            valueSource: inc.valueSource ?? "human_edited",
-            status: "confirmed" as const,
-            blocking: false,
-            edited: true,
-          };
-        }
-        return cur;
-      });
-      const conflicts = reconcileConflicts(
-        mergedItems,
-        existingBrief.sourceMessage,
-        existingBrief.replies.map((r) => r.text).join("\n"),
-        existingBrief.conflicts
-      );
-      syncBrief({
-        ...existingBrief,
-        items: mergedItems,
-        conflicts,
-        handoffStage:
-          countBlockingOpen(mergedItems) === 0 ? "aligned" : "answers_sent",
-        updatedAt: new Date().toISOString(),
-      });
-      showToast("Merged", "success");
-      router.push(`/workspace/${existingBrief.id}`);
-      return;
-    }
-
-    const toSave: Brief = {
-      ...brief,
-      handoffStage:
-        kind === "request"
-          ? "awaiting_questions"
-          : kind === "questions"
-          ? "questions_sent"
-          : "answers_sent",
-      updatedAt: new Date().toISOString(),
-    };
-    syncBrief(toSave);
-    showToast("Imported", "success");
-    router.push(`/workspace/${toSave.id}`);
   };
 
-  const heading =
-    kind === "request"
+  const handleAcceptProposal = async () => {
+    if (!proposal) return;
+    setBusy(true);
+    try {
+      ensureRoleSession();
+      const toSave: Brief = {
+        ...brief,
+        title: customTitle.trim() || brief.title,
+        updatedAt: new Date().toISOString(),
+      };
+      syncBrief(toSave);
+      const res = await acceptBriefProposal(toSave);
+      if (res) {
+        showToast("Proposal accepted", "success");
+        router.push(`/workspace/${res.brief.id}?tab=work`);
+      } else {
+        showToast("Could not accept proposal", "error");
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveProposalAndChat = async () => {
+    if (!proposal) return;
+    setBusy(true);
+    try {
+      ensureRoleSession();
+      const toSave: Brief = {
+        ...brief,
+        title: customTitle.trim() || brief.title,
+        doerName: proposal.doerName,
+        updatedAt: new Date().toISOString(),
+      };
+      syncBrief(toSave);
+      const thread = await openBriefChat(toSave, undefined, proposal.doerName);
+      if (thread) {
+        const hasOffer = thread.messages.some(
+          (m) => m.offer && m.offer.title === proposal.title
+        );
+        if (!hasOffer) {
+          await sendThreadMessage(thread.id, {
+            text: `Proposal from ${proposal.doerName}: "${proposal.title}" ($${proposal.price}, ${proposal.deliveryDays} days).${
+              proposal.note ? `\n\n${proposal.note}` : ""
+            }`,
+            senderRole: "doer",
+            senderName: proposal.doerName,
+            offer: {
+              title: proposal.title,
+              price: proposal.price,
+              deliveryDays: proposal.deliveryDays,
+              note: proposal.note,
+              briefId: toSave.id,
+            },
+          });
+        }
+        showToast(`Opened chat with ${proposal.doerName}`, "success");
+        router.push(`/messages?thread=${encodeURIComponent(thread.id)}`);
+      } else {
+        router.push(`/workspace/${toSave.id}`);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleImport = async () => {
+    setBusy(true);
+    try {
+      ensureRoleSession();
+      const chosenTitle = customTitle.trim() || brief.title;
+
+      if (kind === "answers" && existingBrief) {
+        const incomingByDim = new Map(
+          brief.items.map((i) => [i.dimension.toLowerCase(), i])
+        );
+        const mergedItems = existingBrief.items.map((cur) => {
+          const inc = incomingByDim.get(cur.dimension.toLowerCase());
+          if (!inc) return cur;
+          if (cur.status !== "confirmed" && inc.status === "confirmed") {
+            return {
+              ...cur,
+              value: inc.value,
+              originalQuote: cur.quote ?? cur.originalQuote,
+              quote: inc.quote,
+              quoteSource: inc.quoteSource,
+              valueSource: inc.valueSource ?? "human_edited",
+              status: "confirmed" as const,
+              blocking: false,
+              edited: true,
+            };
+          }
+          return cur;
+        });
+        const conflicts = reconcileConflicts(
+          mergedItems,
+          existingBrief.sourceMessage,
+          existingBrief.replies.map((r) => r.text).join("\n"),
+          existingBrief.conflicts
+        );
+        const merged: Brief = {
+          ...existingBrief,
+          title: customTitle.trim() || existingBrief.title,
+          clientName: existingBrief.clientName || brief.clientName,
+          doerName: existingBrief.doerName || brief.doerName,
+          items: mergedItems,
+          conflicts,
+          handoffStage:
+            countBlockingOpen(mergedItems) === 0 ? "aligned" : "answers_sent",
+          updatedAt: new Date().toISOString(),
+        };
+        syncBrief(merged);
+        await openBriefChat(merged);
+        showToast("Merged", "success");
+        router.push(`/workspace/${existingBrief.id}`);
+        return;
+      }
+
+      const toSave: Brief = {
+        ...brief,
+        title: chosenTitle,
+        handoffStage:
+          kind === "request"
+            ? "awaiting_questions"
+            : kind === "questions"
+              ? "questions_sent"
+              : "answers_sent",
+        updatedAt: new Date().toISOString(),
+      };
+      syncBrief(toSave);
+      await openBriefChat(toSave);
+      showToast("Imported", "success");
+      router.push(`/workspace/${toSave.id}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const heading = isProposal
+    ? `Proposal from ${proposal!.doerName}`
+    : kind === "request"
       ? "Project Request"
       : kind === "questions"
-      ? "Open Questions"
-      : "Answers Returned";
+        ? "Open Questions"
+        : "Answers Returned";
 
   const actionLabel =
     kind === "request"
       ? "Import Request"
       : kind === "questions"
-      ? "Answer Questions"
-      : existingBrief
-      ? "Merge Answers"
-      : "Import Brief";
+        ? "Answer Questions"
+        : existingBrief
+          ? "Merge Answers"
+          : "Import Brief";
 
   return (
     <div className="max-w-[780px] mx-auto w-full px-4 sm:px-6 py-10 sm:py-14">
       <div className="surface-card rounded-[24px] p-6 sm:p-8 space-y-5">
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[12px] font-semibold bg-[var(--accent-soft)] text-[var(--accent)]">
-            {recommendedRole === "giver" ? (
+            {isProposal ? (
+              <Handshake className="w-3.5 h-3.5" aria-hidden="true" />
+            ) : recommendedRole === "giver" ? (
               <ClipboardEdit className="w-3.5 h-3.5" aria-hidden="true" />
             ) : (
               <Wrench className="w-3.5 h-3.5" aria-hidden="true" />
@@ -219,6 +332,11 @@ export default function SharedClient() {
           <span className="inline-flex items-center px-2.5 py-1 rounded-full text-[12px] font-medium bg-[var(--surface-inset)] text-[var(--label-2)]">
             {brief.category}
           </span>
+          {brief.clientName && !isProposal && (
+            <span className="inline-flex items-center px-2.5 py-1 rounded-full text-[12px] font-medium bg-[var(--surface-2)] border border-[var(--separator)] text-[var(--label-2)]">
+              From {brief.clientName}
+            </span>
+          )}
         </div>
 
         <div className="space-y-1.5">
@@ -239,6 +357,62 @@ export default function SharedClient() {
             )}
             <span>{formatBlockingLabel(openCount)}</span>
           </p>
+        </div>
+
+        {isProposal && proposal && (
+          <div className="rounded-[18px] p-5 bg-[var(--accent-soft)]/50 border border-[var(--accent)]/25 space-y-3">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <div className="space-y-0.5">
+                <p className="text-[12px] font-semibold uppercase tracking-[0.06em] text-[var(--accent)]">
+                  Offer Details
+                </p>
+                <p className="text-[17px] font-semibold text-[var(--label)]">
+                  {proposal.title}
+                </p>
+              </div>
+              <div className="text-right">
+                <p className="text-[24px] font-semibold text-[var(--label)] tabular-nums leading-tight">
+                  ${proposal.price}
+                </p>
+                <p className="text-[12.5px] text-[var(--label-2)]">
+                  {proposal.deliveryDays} days delivery
+                </p>
+              </div>
+            </div>
+            {proposal.note && (
+              <p className="text-[14px] text-[var(--label)] whitespace-pre-wrap leading-relaxed bg-[var(--surface)] rounded-[12px] px-3.5 py-2.5 border border-[var(--separator)]">
+                {proposal.note}
+              </p>
+            )}
+            {proposal.milestones.length > 0 && (
+              <ul className="space-y-1 text-[13.5px] text-[var(--label)]">
+                {proposal.milestones.map((ms) => (
+                  <li key={ms.id} className="flex items-center gap-2">
+                    <CheckCircle2
+                      className="w-3.5 h-3.5 text-[var(--accent)] shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span>{ms.title}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+
+        <div className="space-y-1.5">
+          <label
+            htmlFor="shared-custom-title"
+            className="block text-[13px] font-medium text-[var(--label)]"
+          >
+            Title in your workspace
+          </label>
+          <Input
+            id="shared-custom-title"
+            value={customTitle}
+            onChange={(e) => setCustomTitle(e.target.value)}
+            placeholder="Label this brief…"
+          />
         </div>
 
         <div className="rounded-[16px] p-4 bg-[var(--surface-2)] border border-[var(--separator)]">
@@ -276,10 +450,38 @@ export default function SharedClient() {
           >
             Cancel
           </Link>
-          <Button variant="primary" size="lg" onClick={handleImport}>
-            <span>{actionLabel}</span>
-            <ArrowRight className="w-4 h-4" aria-hidden="true" />
-          </Button>
+          {isProposal && proposal ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="secondary"
+                size="lg"
+                disabled={busy}
+                onClick={() => void handleSaveProposalAndChat()}
+              >
+                <MessageSquare className="w-4 h-4" aria-hidden="true" />
+                <span>Save &amp; Message {proposal.doerName}</span>
+              </Button>
+              <Button
+                variant="primary"
+                size="lg"
+                disabled={busy}
+                onClick={() => void handleAcceptProposal()}
+              >
+                <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
+                <span>Accept Proposal &amp; Start (${proposal.price})</span>
+              </Button>
+            </div>
+          ) : (
+            <Button
+              variant="primary"
+              size="lg"
+              disabled={busy}
+              onClick={() => void handleImport()}
+            >
+              <span>{actionLabel}</span>
+              <ArrowRight className="w-4 h-4" aria-hidden="true" />
+            </Button>
+          )}
         </div>
       </div>
     </div>

@@ -11,6 +11,7 @@ import {
   Compass,
   Link2,
   Loader2,
+  Pencil,
   Plus,
   RotateCcw,
   Search,
@@ -38,6 +39,7 @@ type FilterCategory = "All" | Category;
 function DashboardContent() {
   const router = useRouter();
   const {
+    session,
     role,
     settings,
     showToast,
@@ -53,12 +55,17 @@ function DashboardContent() {
   const [categoryFilter, setCategoryFilter] = useState<FilterCategory>("All");
 
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [customTitle, setCustomTitle] = useState("");
+  const [clientNameInput, setClientNameInput] = useState("");
   const [message, setMessage] = useState("");
   const [selectedCategory, setSelectedCategory] = useState<Category | "auto">(
     "auto"
   );
   const [analyzing, setAnalyzing] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+
+  const [renameTarget, setRenameTarget] = useState<Brief | null>(null);
+  const [renameValue, setRenameValue] = useState("");
 
   const [importOpen, setImportOpen] = useState(false);
   const [importLink, setImportLink] = useState("");
@@ -79,7 +86,9 @@ function DashboardContent() {
       return (
         b.title.toLowerCase().includes(q) ||
         b.sourceMessage.toLowerCase().includes(q) ||
-        b.category.toLowerCase().includes(q)
+        b.category.toLowerCase().includes(q) ||
+        (b.clientName ?? "").toLowerCase().includes(q) ||
+        (b.doerName ?? "").toLowerCase().includes(q)
       );
     });
   }, [briefs, search, categoryFilter]);
@@ -123,18 +132,25 @@ function DashboardContent() {
       }
 
       const now = new Date().toISOString();
+      const resolvedClient =
+        clientNameInput.trim() ||
+        (role === "giver" && session && !session.isGuest
+          ? session.name
+          : undefined);
       const brief: Brief = {
         id: `brief-${Date.now().toString(36)}-${Math.random()
           .toString(36)
           .slice(2, 6)}`,
-        title: data.title,
+        title: customTitle.trim() || data.title,
         category: data.category,
         sourceMessage: cleaned,
         items: data.items,
         conflicts: data.conflicts ?? [],
         replies: [],
         analyzedBy: data.analyzedBy,
-        roleOrigin: "doer",
+        roleOrigin: role,
+        clientName: resolvedClient,
+        isPublished: true,
         handoffStage:
           countBlockingOpen(data.items) === 0 ? "aligned" : "draft_request",
         createdAt: now,
@@ -143,6 +159,8 @@ function DashboardContent() {
 
       syncBrief(brief);
       setSheetOpen(false);
+      setCustomTitle("");
+      setClientNameInput("");
       setMessage("");
       setSelectedCategory("auto");
       if (data.fallbackReason) {
@@ -321,14 +339,19 @@ function DashboardContent() {
                   className="flex-1 min-w-0 px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-6 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]"
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <h2 className="text-[15.5px] font-semibold text-[var(--label)] truncate">
                         {brief.title}
                       </h2>
                       <span className="text-[12px] text-[var(--label-3)] shrink-0">
                         {brief.category}
                       </span>
-                      {linkedOrder && (
+                      {brief.clientName && (
+                        <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-[var(--surface-2)] border border-[var(--separator)] text-[var(--label-2)] shrink-0">
+                          From {brief.clientName}
+                        </span>
+                      )}
+                      {linkedOrder ? (
                         <span
                           className="px-2 py-0.5 rounded-full text-[11px] font-semibold shrink-0"
                           style={{
@@ -348,7 +371,17 @@ function DashboardContent() {
                         >
                           {linkedOrder.statusLabel}
                         </span>
-                      )}
+                      ) : brief.proposal?.status === "pending" ? (
+                        <span
+                          className="px-2 py-0.5 rounded-full text-[11px] font-semibold shrink-0"
+                          style={{
+                            backgroundColor: "var(--accent-soft)",
+                            color: "var(--accent)",
+                          }}
+                        >
+                          Proposal ${brief.proposal.price}
+                        </span>
+                      ) : null}
                     </div>
                     <p className="mt-0.5 text-[13.5px] text-[var(--label-2)] truncate">
                       {brief.sourceMessage || "Empty"}
@@ -399,6 +432,19 @@ function DashboardContent() {
 
                 <button
                   type="button"
+                  onClick={() => {
+                    setRenameTarget(brief);
+                    setRenameValue(brief.title);
+                  }}
+                  aria-label={`Rename ${brief.title}`}
+                  title="Rename"
+                  className="min-w-[34px] min-h-[34px] rounded-full inline-flex items-center justify-center text-[var(--label-3)] hover:text-[var(--accent)] hover:bg-[var(--accent)]/10 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 transition-hig cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                >
+                  <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+
+                <button
+                  type="button"
                   onClick={() =>
                     setPendingDelete({ brief, index: originalIndex })
                   }
@@ -423,6 +469,40 @@ function DashboardContent() {
         title="New Brief"
       >
         <form onSubmit={handleAnalyzeNew} className="space-y-4">
+          <div className="grid sm:grid-cols-2 gap-3">
+            <div>
+              <label
+                htmlFor="new-brief-title"
+                className="block text-[13px] font-medium text-[var(--label)] mb-1.5"
+              >
+                Brief Title
+              </label>
+              <Input
+                id="new-brief-title"
+                placeholder="e.g. Rahul — SaaS Landing Page"
+                value={customTitle}
+                onChange={(e) => setCustomTitle(e.target.value)}
+                disabled={analyzing}
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="new-brief-client"
+                className="block text-[13px] font-medium text-[var(--label)] mb-1.5"
+              >
+                {role === "giver" ? "Your Name" : "Client Name"}
+              </label>
+              <Input
+                id="new-brief-client"
+                placeholder="e.g. Rahul"
+                value={clientNameInput}
+                onChange={(e) => setClientNameInput(e.target.value)}
+                disabled={analyzing}
+              />
+            </div>
+          </div>
+
           <div>
             <label
               htmlFor="new-brief-category"
@@ -517,6 +597,48 @@ function DashboardContent() {
             </Button>
             <Button type="submit" variant="primary">
               Open
+            </Button>
+          </div>
+        </form>
+      </Sheet>
+
+      {/* Rename Brief Sheet */}
+      <Sheet
+        open={Boolean(renameTarget)}
+        onClose={() => setRenameTarget(null)}
+        title="Rename Brief"
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!renameTarget) return;
+            const cleaned = renameValue.trim();
+            if (!cleaned) return;
+            syncBrief({
+              ...renameTarget,
+              title: cleaned,
+              updatedAt: new Date().toISOString(),
+            });
+            setRenameTarget(null);
+            showToast("Renamed", "success");
+          }}
+          className="space-y-4"
+        >
+          <Input
+            id="rename-brief-input"
+            aria-label="Brief title"
+            placeholder="Enter a clear title…"
+            value={renameValue}
+            onChange={(e) => setRenameValue(e.target.value)}
+            autoFocus
+            required
+          />
+          <div className="flex items-center justify-end gap-2">
+            <Button variant="secondary" onClick={() => setRenameTarget(null)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" disabled={!renameValue.trim()}>
+              Save
             </Button>
           </div>
         </form>

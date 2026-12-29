@@ -285,6 +285,16 @@ export function dbUpsertBrief(brief: Brief): Brief {
     linkedThreadId: brief.linkedThreadId ?? existing?.linkedThreadId,
     clientName: brief.clientName ?? existing?.clientName,
     doerName: brief.doerName ?? existing?.doerName,
+    isPublished: brief.isPublished ?? existing?.isPublished,
+    proposal:
+      brief.proposal && existing?.proposal
+        ? brief.proposal.status !== "pending" &&
+          existing.proposal.status === "pending"
+          ? brief.proposal
+          : brief.proposal.createdAt >= existing.proposal.createdAt
+            ? brief.proposal
+            : existing.proposal
+        : brief.proposal ?? existing?.proposal,
     updatedAt: brief.updatedAt || new Date().toISOString(),
   };
   if (idx >= 0) {
@@ -426,11 +436,13 @@ export function dbCreateOrder(input: {
   title: string;
   price?: number;
   deliveryDays?: number;
+  proposalNote?: string;
   sellerName?: string;
   clientName?: string;
   briefId?: string;
   briefTitle?: string;
   briefGoals?: string;
+  briefSnapshot?: Brief;
   milestones?: OrderMilestone[];
   attachments?: string[];
   asDraft?: boolean;
@@ -441,9 +453,14 @@ export function dbCreateOrder(input: {
 } | null {
   const db = readDb();
   const mode = input.mode ?? "checkout";
-  const brief = input.briefId
+  let brief = input.briefId
     ? db.briefs.find((b) => b.id === input.briefId)
     : undefined;
+
+  if (!brief && input.briefSnapshot) {
+    brief = { ...input.briefSnapshot };
+    db.briefs.unshift(brief);
+  }
 
   const service = input.serviceId
     ? db.services.find((s) => s.id === input.serviceId)
@@ -538,7 +555,10 @@ export function dbCreateOrder(input: {
     });
 
     if (isProposal) {
-      const msgText = `Sent proposal for "${order.title}" ($${price}, ${deliveryDays} days).`;
+      const noteText = input.proposalNote?.trim();
+      const msgText = `Sent proposal for "${order.title}" ($${price}, ${deliveryDays} days).${
+        noteText ? `\n\n${noteText}` : ""
+      }`;
       thread.messages.push({
         id: `m-${Date.now().toString(36)}`,
         sender: "them",
@@ -551,6 +571,7 @@ export function dbCreateOrder(input: {
           title: order.title,
           price,
           deliveryDays,
+          note: noteText || undefined,
           status: "pending",
           accepted: false,
           orderId: order.id,
@@ -620,6 +641,28 @@ export function dbCreateOrder(input: {
       brief.linkedThreadId = thread.id;
       brief.doerName = sellerName;
       brief.clientName = clientName;
+      if (isProposal) {
+        brief.proposal = {
+          id: `prop-${order.id}`,
+          orderId: order.id,
+          code: order.code,
+          title: order.title,
+          price,
+          deliveryDays,
+          note: input.proposalNote?.trim() || undefined,
+          doerName: sellerName,
+          clientName,
+          milestones,
+          status: "pending",
+          createdAt: order.createdAt || new Date().toISOString(),
+        };
+      } else if (isStartNow && brief.proposal) {
+        brief.proposal = {
+          ...brief.proposal,
+          orderId: order.id,
+          status: "accepted",
+        };
+      }
       if (isStartNow && brief.handoffStage !== "aligned") {
         brief.handoffStage =
           countBlockingOpen(brief.items) === 0 ? "aligned" : brief.handoffStage;
@@ -668,6 +711,13 @@ export function dbUpdateOrder(
   if (patch.action === "accept_proposal") {
     order.status = "active";
     order.statusLabel = "In Progress";
+    if (order.briefId) {
+      const brief = db.briefs.find((b) => b.id === order.briefId);
+      if (brief && brief.proposal) {
+        brief.proposal = { ...brief.proposal, status: "accepted" };
+        brief.updatedAt = new Date().toISOString();
+      }
+    }
     const thread = findThread();
     if (thread) {
       for (const m of thread.messages) {
@@ -888,7 +938,13 @@ export function dbAppendMessage(
     senderRole?: UserRole;
     senderName?: string;
     attachment?: ChatAttachment;
-    offer?: { title: string; price: number; deliveryDays: number; briefId?: string };
+    offer?: {
+      title: string;
+      price: number;
+      deliveryDays: number;
+      note?: string;
+      briefId?: string;
+    };
     linkedBrief?: ChatLinkedBrief;
     delivery?: ChatDeliveryCard;
     questionsCard?: ChatQuestionsCard;
@@ -950,6 +1006,7 @@ export function dbAppendMessage(
           title: input.offer.title,
           price: input.offer.price,
           deliveryDays: input.offer.deliveryDays,
+          note: input.offer.note,
           status: "pending" as const,
           accepted: false,
           briefId: input.offer.briefId ?? thread.briefId,
@@ -1154,6 +1211,9 @@ export function dbRespondToOffer(
   if (brief) {
     brief.linkedOrderId = order.id;
     brief.linkedThreadId = thread.id;
+    if (brief.proposal) {
+      brief.proposal = { ...brief.proposal, orderId: order.id, status: "accepted" };
+    }
     brief.updatedAt = new Date().toISOString();
   }
 

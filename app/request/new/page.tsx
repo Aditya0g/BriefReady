@@ -33,10 +33,13 @@ const PRIMARY_DIMS = ["Goal", "Timeline", "Budget"];
 
 function RequestComposerInner() {
   const router = useRouter();
-  const { syncBrief, showToast } = useApp();
+  const { session, syncBrief, showToast } = useApp();
 
   const [category, setCategory] = useState<Category>("Website");
   const [title, setTitle] = useState("");
+  const [senderName, setSenderName] = useState(() =>
+    session && !session.isGuest ? session.name : ""
+  );
   const [summary, setSummary] = useState("");
   const [fields, setFields] = useState<Record<string, string>>({});
   const [showMoreDims, setShowMoreDims] = useState(false);
@@ -102,13 +105,18 @@ function RequestComposerInner() {
     }
     setError(null);
     const now = new Date().toISOString();
+    const resolvedClient =
+      senderName.trim() ||
+      (session && !session.isGuest ? session.name : "Client");
+    const autoTitle = analyzeWithMock(gapPreview.sourceMessage, category).title;
+    const finalTitle =
+      title.trim() ||
+      (senderName.trim() ? `${senderName.trim()} — ${autoTitle}` : autoTitle);
     const brief: Brief = {
       id: `req-${Date.now().toString(36)}-${Math.random()
         .toString(36)
         .slice(2, 6)}`,
-      title:
-        title.trim() ||
-        analyzeWithMock(gapPreview.sourceMessage, category).title,
+      title: finalTitle,
       category,
       sourceMessage: gapPreview.sourceMessage,
       items: gapPreview.items,
@@ -116,6 +124,8 @@ function RequestComposerInner() {
       replies: [],
       analyzedBy: "demo",
       roleOrigin: "giver",
+      clientName: resolvedClient,
+      isPublished: true,
       handoffStage: "awaiting_questions",
       createdAt: now,
       updatedAt: now,
@@ -145,8 +155,8 @@ function RequestComposerInner() {
         className="grid lg:grid-cols-12 gap-6 items-start"
       >
         <div className="lg:col-span-8 surface-card rounded-[18px] p-6 space-y-5">
-          <div className="grid sm:grid-cols-3 gap-4">
-            <div className="sm:col-span-2">
+          <div className="grid sm:grid-cols-12 gap-4">
+            <div className="sm:col-span-5">
               <label
                 htmlFor="req-title"
                 className="block text-[13px] font-medium text-[var(--label)] mb-1.5"
@@ -155,13 +165,28 @@ function RequestComposerInner() {
               </label>
               <Input
                 id="req-title"
-                placeholder="Bakery Website Redesign"
+                placeholder="e.g. Bakery Website Redesign"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
               />
             </div>
 
-            <div>
+            <div className="sm:col-span-4">
+              <label
+                htmlFor="req-sender"
+                className="block text-[13px] font-medium text-[var(--label)] mb-1.5"
+              >
+                Your Name
+              </label>
+              <Input
+                id="req-sender"
+                placeholder="Shown to doer"
+                value={senderName}
+                onChange={(e) => setSenderName(e.target.value)}
+              />
+            </div>
+
+            <div className="sm:col-span-3">
               <label
                 htmlFor="req-category"
                 className="block text-[13px] font-medium text-[var(--label)] mb-1.5"

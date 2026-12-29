@@ -34,6 +34,7 @@ export function WorkExecutionPane({
   onSendQuestions,
   onOpenSubmitDelivery,
   onAcceptProposal,
+  onShareProposal,
   onApprove,
   onRequestRevision,
   onOpenChat,
@@ -47,6 +48,7 @@ export function WorkExecutionPane({
   onSendQuestions: () => Promise<void>;
   onOpenSubmitDelivery: () => void;
   onAcceptProposal: () => Promise<void>;
+  onShareProposal?: () => void;
   onApprove: () => Promise<void>;
   onRequestRevision: (note: string) => Promise<void>;
   onOpenChat: () => void;
@@ -304,6 +306,13 @@ export function WorkExecutionPane({
               <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
               {isDoer ? "Message Client" : "Message Doer"}
             </Button>
+
+            {order.status === "proposed" && isDoer && onShareProposal && (
+              <Button size="sm" variant="primary" onClick={onShareProposal}>
+                <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                Share Proposal Link
+              </Button>
+            )}
 
             {order.status === "proposed" && !isDoer && (
               <Button size="sm" variant="primary" onClick={() => void onAcceptProposal()}>

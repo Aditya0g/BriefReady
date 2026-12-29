@@ -16,13 +16,16 @@ import {
   RotateCcw,
   Search,
   Send,
+  Share2,
   X,
 } from "lucide-react";
 import { useApp } from "@/components/AppProvider";
 import { Button } from "@/components/ui/Button";
 import { Input, Textarea } from "@/components/ui/Input";
+import { Select } from "@/components/ui/Select";
 import { Sheet } from "@/components/ui/Sheet";
 import { SmartImage } from "@/components/ui/SmartImage";
+import { ShareSheet } from "@/components/workspace/ShareSheet";
 import { SubmitDeliverySheet } from "@/components/workspace/SubmitDeliverySheet";
 import { ASSETS } from "@/lib/assets";
 import {
@@ -44,12 +47,14 @@ const AUTO_REPLY_KEY = "briefready.autoreply.v1";
 export default function MessagesClient() {
   const searchParams = useSearchParams();
   const {
+    session,
     role,
     setRole,
     threads,
     orders,
     briefs,
     services,
+    syncBrief,
     sendThreadMessage,
     markThreadRead,
     respondToOffer,
@@ -105,10 +110,14 @@ export default function MessagesClient() {
   const [showRail, setShowRail] = useState(true);
 
   const [newChatOpen, setNewChatOpen] = useState(false);
+  const [directName, setDirectName] = useState("");
+  const [directBriefId, setDirectBriefId] = useState("");
   const [offerOpen, setOfferOpen] = useState(false);
   const [offerTitle, setOfferTitle] = useState("");
   const [offerPrice, setOfferPrice] = useState("450");
   const [offerDays, setOfferDays] = useState("4");
+  const [offerNote, setOfferNote] = useState("");
+  const [shareProposalBrief, setShareProposalBrief] = useState<Brief | null>(null);
   const [briefPickerOpen, setBriefPickerOpen] = useState(false);
   const [submitOpen, setSubmitOpen] = useState(false);
   const [revModalOrderId, setRevModalOrderId] = useState<string | null>(null);
@@ -129,9 +138,39 @@ export default function MessagesClient() {
     }
   }, [queryThreadId]);
 
+  const filteredThreads = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const list = q
+      ? threads.filter((t) => {
+          const tBrief = t.briefId
+            ? briefs.find((b) => b.id === t.briefId)
+            : undefined;
+          return (
+            t.name.toLowerCase().includes(q) ||
+            (t.clientName ?? "").toLowerCase().includes(q) ||
+            (tBrief?.title ?? "").toLowerCase().includes(q) ||
+            t.preview.toLowerCase().includes(q)
+          );
+        })
+      : [...threads];
+
+    // Put direct client/project brief chats above demo marketplace threads
+    if (role === "doer") {
+      list.sort((a, b) => {
+        const aDirect = a.isSpecialist === false ? 0 : 1;
+        const bDirect = b.isSpecialist === false ? 0 : 1;
+        return aDirect - bDirect;
+      });
+    }
+    return list;
+  }, [threads, briefs, search, role]);
+
   const activeThread = useMemo(
-    () => threads.find((t) => t.id === activeId) ?? threads[0],
-    [threads, activeId]
+    () =>
+      threads.find((t) => t.id === activeId) ??
+      filteredThreads[0] ??
+      threads[0],
+    [threads, filteredThreads, activeId]
   );
 
   // Mark active thread read for the current role
@@ -150,17 +189,6 @@ export default function MessagesClient() {
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [activeThread?.id, activeThread?.messages.length, typingThreadId]);
-
-  const filteredThreads = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return threads;
-    return threads.filter(
-      (t) =>
-        t.name.toLowerCase().includes(q) ||
-        (t.clientName ?? "").toLowerCase().includes(q) ||
-        t.preview.toLowerCase().includes(q)
-    );
-  }, [threads, search]);
 
   const linkedOrder = useMemo(() => {
     if (!activeThread) return undefined;
@@ -196,12 +224,26 @@ export default function MessagesClient() {
     const tOrder = t.orderId ? orders.find((o) => o.id === t.orderId) : undefined;
     const tBrief = t.briefId ? briefs.find((b) => b.id === t.briefId) : undefined;
     if (role === "doer") {
-      const label = t.clientName || "Client";
-      const suffix = tOrder?.code || tBrief?.title;
+      const label = t.clientName || tBrief?.clientName || "Client";
+      const suffix = tBrief?.title || tOrder?.code;
       return {
         title: suffix ? `${label} · ${suffix}` : label,
-        subtitle: t.isSpecialist ? `As ${t.name}` : t.statusText,
+        subtitle:
+          t.isSpecialist === false
+            ? `Direct Client · ${
+                tOrder?.statusLabel ||
+                (tBrief ? `${countBlockingOpen(tBrief.items)} open` : "Project Brief")
+              }`
+            : `As ${t.name}`,
         avatar: t.clientAvatar || ASSETS.avatarClient,
+      };
+    }
+    if (t.isSpecialist === false) {
+      const label = t.name || tBrief?.doerName || "Task Doer";
+      return {
+        title: tBrief?.title ? `${label} · ${tBrief.title}` : label,
+        subtitle: tOrder?.statusLabel || "Project Brief",
+        avatar: t.avatar,
       };
     }
     return {
@@ -296,18 +338,45 @@ export default function MessagesClient() {
     const days = Number(offerDays);
     if (!offerTitle.trim() || !Number.isFinite(price) || price <= 0) return;
 
+    const cleanNote = offerNote.trim() || undefined;
+    const cleanDays = Number.isFinite(days) && days > 0 ? Math.round(days) : 4;
     await sendThreadMessage(activeThread.id, {
-      text: `Custom offer: ${offerTitle.trim()}`,
+      text: `Custom offer: ${offerTitle.trim()}${cleanNote ? `\n\n${cleanNote}` : ""}`,
       senderRole: role,
       offer: {
         title: offerTitle.trim(),
         price: Math.round(price),
-        deliveryDays: Number.isFinite(days) && days > 0 ? Math.round(days) : 4,
+        deliveryDays: cleanDays,
+        note: cleanNote,
         briefId: linkedBrief?.id,
       },
     });
+    if (linkedBrief && role === "doer") {
+      const nextBrief: Brief = {
+        ...linkedBrief,
+        doerName:
+          linkedBrief.doerName ||
+          (session && !session.isGuest ? session.name : "Task Doer"),
+        proposal: {
+          id: `prop-${Date.now().toString(36)}`,
+          code: linkedOrder?.code ?? "#OFFER",
+          title: offerTitle.trim(),
+          price: Math.round(price),
+          deliveryDays: cleanDays,
+          note: cleanNote,
+          doerName: session && !session.isGuest ? session.name : "Task Doer",
+          clientName: linkedBrief.clientName || activeThread.clientName,
+          milestones: linkedOrder?.milestones ?? [],
+          status: "pending",
+          createdAt: new Date().toISOString(),
+        },
+        updatedAt: new Date().toISOString(),
+      };
+      syncBrief(nextBrief);
+    }
     setOfferOpen(false);
     setOfferTitle("");
+    setOfferNote("");
     showToast("Offer sent", "success");
   };
 
@@ -327,6 +396,43 @@ export default function MessagesClient() {
         action === "accept" ? "success" : "info"
       );
     }
+  };
+
+  const handleStartDirectChat = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const personName = directName.trim();
+    if (!personName) return;
+    const targetBrief = directBriefId
+      ? briefs.find((b) => b.id === directBriefId)
+      : undefined;
+
+    let thread: ConversationThread | null = null;
+    if (targetBrief) {
+      thread = await openBriefChat(targetBrief, undefined, personName);
+    } else {
+      thread = await openSellerChat({
+        sellerName:
+          role === "giver"
+            ? personName
+            : session && !session.isGuest
+              ? session.name
+              : "Task Doer",
+        clientName:
+          role === "doer"
+            ? personName
+            : session && !session.isGuest
+              ? session.name
+              : "Client",
+        isSpecialist: false,
+      });
+    }
+    if (thread) {
+      setActiveId(thread.id);
+      setMobileView("chat");
+    }
+    setDirectName("");
+    setDirectBriefId("");
+    setNewChatOpen(false);
   };
 
   const handleStartWithSpecialist = async (service: ServiceItem) => {
@@ -722,6 +828,44 @@ export default function MessagesClient() {
                                       Accept &amp; Start
                                     </button>
                                   </div>
+                                ) : isMe && role === "doer" && linkedBrief ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const shareable: Brief = {
+                                        ...linkedBrief,
+                                        doerName:
+                                          linkedBrief.doerName ||
+                                          (session && !session.isGuest
+                                            ? session.name
+                                            : "Task Doer"),
+                                        proposal: {
+                                          id: msg.offer!.id,
+                                          orderId: msg.offer!.orderId,
+                                          code: linkedOrder?.code ?? "#OFFER",
+                                          title: msg.offer!.title,
+                                          price: msg.offer!.price,
+                                          deliveryDays: msg.offer!.deliveryDays,
+                                          note: msg.offer!.note,
+                                          doerName:
+                                            session && !session.isGuest
+                                              ? session.name
+                                              : "Task Doer",
+                                          clientName:
+                                            linkedBrief.clientName ||
+                                            activeThread.clientName,
+                                          milestones: linkedOrder?.milestones ?? [],
+                                          status: "pending",
+                                          createdAt: new Date().toISOString(),
+                                        },
+                                      };
+                                      setShareProposalBrief(shareable);
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/20 text-white text-[11.5px] font-semibold hover:bg-white/30 cursor-pointer"
+                                  >
+                                    <Share2 className="w-3 h-3" aria-hidden="true" />
+                                    Share Offer Link
+                                  </button>
                                 ) : (
                                   <span className="opacity-80">
                                     Awaiting response
@@ -1042,43 +1186,53 @@ export default function MessagesClient() {
         title="New Message"
       >
         <div className="space-y-5">
-          <div className="space-y-2">
+          <form onSubmit={handleStartDirectChat} className="space-y-3">
             <p className="text-[12px] font-semibold uppercase tracking-[0.06em] text-[var(--label-3)]">
-              Specialists
+              {role === "doer" ? "Direct Client Chat" : "Direct Doer Chat"}
             </p>
-            <ul className="divide-y divide-[var(--separator)]">
-              {specialists.map((s) => (
-                <li key={s.id}>
-                  <button
-                    type="button"
-                    onClick={() => void handleStartWithSpecialist(s)}
-                    className="w-full py-2.5 flex items-center gap-3 text-left hover:text-[var(--accent)] cursor-pointer"
-                  >
-                    <SmartImage
-                      src={s.sellerAvatar}
-                      alt={s.sellerName}
-                      avatar
-                      className="w-8 h-8 rounded-full object-cover shrink-0"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <p className="text-[14px] font-medium truncate">
-                        {s.sellerName}
-                      </p>
-                      <p className="text-[12px] text-[var(--label-3)] truncate">
-                        {s.category}
-                      </p>
-                    </div>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </div>
+            <Input
+              aria-label={role === "doer" ? "Client name" : "Doer name"}
+              placeholder={
+                role === "doer"
+                  ? "Client name (e.g. Rahul)"
+                  : "Collaborator name"
+              }
+              value={directName}
+              onChange={(e) => setDirectName(e.target.value)}
+              required
+            />
+            {briefs.length > 0 && (
+              <Select
+                aria-label="Link brief"
+                wrapperClassName="w-full"
+                value={directBriefId}
+                onChange={(e) => setDirectBriefId(e.target.value)}
+              >
+                <option value="">No linked brief</option>
+                {briefs.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.clientName ? `${b.clientName} · ${b.title}` : b.title}
+                  </option>
+                ))}
+              </Select>
+            )}
+            <div className="flex justify-end">
+              <Button
+                type="submit"
+                size="sm"
+                variant="primary"
+                disabled={!directName.trim()}
+              >
+                Start Chat
+              </Button>
+            </div>
+          </form>
 
-          <div className="space-y-2 pt-2 border-t border-[var(--separator)]">
+          <div className="space-y-2 pt-3 border-t border-[var(--separator)]">
             <p className="text-[12px] font-semibold uppercase tracking-[0.06em] text-[var(--label-3)]">
-              Briefs
+              {role === "doer" ? "Client Briefs" : "Your Briefs"}
             </p>
-            <ul className="divide-y divide-[var(--separator)]">
+            <ul className="divide-y divide-[var(--separator)] max-h-[220px] overflow-y-auto">
               {briefs.map((b) => (
                 <li key={b.id}>
                   <button
@@ -1086,9 +1240,16 @@ export default function MessagesClient() {
                     onClick={() => void handleStartWithBrief(b)}
                     className="w-full py-2.5 flex items-center justify-between gap-3 text-left hover:text-[var(--accent)] cursor-pointer"
                   >
-                    <span className="text-[14px] font-medium truncate">
-                      {b.title}
-                    </span>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[14px] font-medium truncate">
+                        {b.title}
+                      </p>
+                      {b.clientName && (
+                        <p className="text-[12px] text-[var(--label-3)] truncate">
+                          Client: {b.clientName}
+                        </p>
+                      )}
+                    </div>
                     <span className="text-[12px] text-[var(--label-3)] shrink-0 tabular-nums">
                       {countBlockingOpen(b.items)} open
                     </span>
@@ -1097,6 +1258,40 @@ export default function MessagesClient() {
               ))}
             </ul>
           </div>
+
+          {role === "giver" && (
+            <div className="space-y-2 pt-3 border-t border-[var(--separator)]">
+              <p className="text-[12px] font-semibold uppercase tracking-[0.06em] text-[var(--label-3)]">
+                Marketplace Specialists
+              </p>
+              <ul className="divide-y divide-[var(--separator)]">
+                {specialists.map((s) => (
+                  <li key={s.id}>
+                    <button
+                      type="button"
+                      onClick={() => void handleStartWithSpecialist(s)}
+                      className="w-full py-2.5 flex items-center gap-3 text-left hover:text-[var(--accent)] cursor-pointer"
+                    >
+                      <SmartImage
+                        src={s.sellerAvatar}
+                        alt={s.sellerName}
+                        avatar
+                        className="w-8 h-8 rounded-full object-cover shrink-0"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[14px] font-medium truncate">
+                          {s.sellerName}
+                        </p>
+                        <p className="text-[12px] text-[var(--label-3)] truncate">
+                          {s.category}
+                        </p>
+                      </div>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </div>
       </Sheet>
 
@@ -1166,6 +1361,13 @@ export default function MessagesClient() {
               />
             </div>
           </div>
+          <Textarea
+            rows={2}
+            aria-label="Proposal note"
+            placeholder="Scope notes or terms (optional)…"
+            value={offerNote}
+            onChange={(e) => setOfferNote(e.target.value)}
+          />
           <div className="flex justify-end gap-2 pt-1">
             <Button variant="secondary" onClick={() => setOfferOpen(false)}>
               Cancel
@@ -1176,6 +1378,16 @@ export default function MessagesClient() {
           </div>
         </form>
       </Sheet>
+
+      {shareProposalBrief && (
+        <ShareSheet
+          open={Boolean(shareProposalBrief)}
+          onClose={() => setShareProposalBrief(null)}
+          brief={shareProposalBrief}
+          kind="proposal"
+          onLinkCopied={() => showToast("Proposal link copied", "success")}
+        />
+      )}
 
       {linkedOrder && (
         <SubmitDeliverySheet

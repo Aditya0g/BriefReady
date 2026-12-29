@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { BriefSchema } from "@/lib/types";
 import { dbListBriefs, dbUpsertBrief } from "@/lib/serverDb";
 import { verifyQuotes } from "@/lib/quoteVerifier";
-import { runMeaningCheck } from "@/lib/meaningCheck";
+import { runMeaningCheck, reconcileConflicts } from "@/lib/meaningCheck";
 
 export async function GET() {
   const briefs = dbListBriefs();
@@ -33,11 +33,17 @@ export async function POST(request: NextRequest) {
 
   const stage1 = verifyQuotes(incoming.items, fullSource);
   const stage2 = runMeaningCheck(stage1, incoming.sourceMessage, incoming.conflicts);
+  const reconciledConflicts = reconcileConflicts(
+    stage2.items,
+    incoming.sourceMessage,
+    incoming.replies.map((r) => r.text).join("\n"),
+    stage2.conflicts
+  );
 
   const saved = dbUpsertBrief({
     ...incoming,
     items: stage2.items,
-    conflicts: stage2.conflicts,
+    conflicts: reconciledConflicts,
     updatedAt: new Date().toISOString(),
   });
 

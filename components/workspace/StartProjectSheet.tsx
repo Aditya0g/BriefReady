@@ -4,7 +4,7 @@ import React, { useMemo, useState } from "react";
 import { Briefcase, Send } from "lucide-react";
 import { Sheet } from "@/components/ui/Sheet";
 import { Button } from "@/components/ui/Button";
-import { Input } from "@/components/ui/Input";
+import { Input, Textarea } from "@/components/ui/Input";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import {
   buildMilestonesFromBrief,
@@ -49,25 +49,37 @@ export function StartProjectSheet({
   open,
   onClose,
   brief,
+  defaultDoerName,
   onConfirm,
   onSendQuestions,
 }: {
   open: boolean;
   onClose: () => void;
   brief: Brief;
+  defaultDoerName?: string;
   onConfirm: (input: {
     mode: "start_now" | "send_proposal";
     title: string;
     price: number;
     deliveryDays: number;
+    proposalNote?: string;
+    sellerName?: string;
     milestones: ReturnType<typeof buildMilestonesFromBrief>;
   }) => Promise<void>;
   onSendQuestions?: () => Promise<void>;
 }) {
-  const [mode, setMode] = useState<"start_now" | "send_proposal">("start_now");
+  const [mode, setMode] = useState<"start_now" | "send_proposal">(() =>
+    brief.roleOrigin === "giver" || Boolean(brief.clientName)
+      ? "send_proposal"
+      : "start_now"
+  );
   const [title, setTitle] = useState(brief.title);
+  const [sellerName, setSellerName] = useState(
+    () => defaultDoerName || brief.doerName || ""
+  );
   const [price, setPrice] = useState(() => parseBudgetDefault(brief));
   const [days, setDays] = useState(() => parseDaysDefault(brief));
+  const [proposalNote, setProposalNote] = useState("");
   const [busy, setBusy] = useState(false);
 
   const milestones = useMemo(() => buildMilestonesFromBrief(brief), [brief]);
@@ -87,6 +99,8 @@ export function StartProjectSheet({
         title: title.trim(),
         price: Math.round(numericPrice),
         deliveryDays: Number.isFinite(numericDays) && numericDays > 0 ? Math.round(numericDays) : 5,
+        proposalNote: proposalNote.trim() || undefined,
+        sellerName: sellerName.trim() || undefined,
         milestones,
       });
       onClose();
@@ -104,8 +118,8 @@ export function StartProjectSheet({
           value={mode}
           onChange={setMode}
           options={[
-            { value: "start_now", label: "Start Working Now" },
             { value: "send_proposal", label: "Send Proposal" },
+            { value: "start_now", label: "Start Working Now" },
           ]}
         />
 
@@ -137,19 +151,36 @@ export function StartProjectSheet({
           )}
         </div>
 
-        <div className="space-y-1.5">
-          <label
-            htmlFor="start-project-title"
-            className="block text-[13px] font-medium text-[var(--label)]"
-          >
-            Project Title
-          </label>
-          <Input
-            id="start-project-title"
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            required
-          />
+        <div className="grid sm:grid-cols-2 gap-3">
+          <div className="space-y-1.5">
+            <label
+              htmlFor="start-project-title"
+              className="block text-[13px] font-medium text-[var(--label)]"
+            >
+              Project Title
+            </label>
+            <Input
+              id="start-project-title"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              required
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <label
+              htmlFor="start-project-doer"
+              className="block text-[13px] font-medium text-[var(--label)]"
+            >
+              Your Name
+            </label>
+            <Input
+              id="start-project-doer"
+              placeholder="Shown to client"
+              value={sellerName}
+              onChange={(e) => setSellerName(e.target.value)}
+            />
+          </div>
         </div>
 
         <div className="grid grid-cols-2 gap-3">
@@ -186,6 +217,24 @@ export function StartProjectSheet({
             />
           </div>
         </div>
+
+        {mode === "send_proposal" && (
+          <div className="space-y-1.5">
+            <label
+              htmlFor="start-project-note"
+              className="block text-[13px] font-medium text-[var(--label)]"
+            >
+              Proposal Note
+            </label>
+            <Textarea
+              id="start-project-note"
+              rows={2}
+              placeholder="Scope notes, milestones, or payment terms…"
+              value={proposalNote}
+              onChange={(e) => setProposalNote(e.target.value)}
+            />
+          </div>
+        )}
 
         <div className="space-y-2">
           <p className="text-[12px] font-semibold uppercase tracking-[0.06em] text-[var(--label-3)]">
