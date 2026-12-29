@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Loader2, MessageSquareText, Reply, Sparkles } from "lucide-react";
+import { ExternalLink, Loader2, Reply, ShieldAlert, Sparkles } from "lucide-react";
 import { buildHighlightSegments, type QuoteTarget } from "@/lib/highlight";
 import { Textarea } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
@@ -15,6 +15,7 @@ export function SourcePane({
   activeItemId,
   onSelectMark,
   onAnalyzeNewMessage,
+  onClearRequest,
   reanalyzing = false,
 }: {
   sourceMessage: string;
@@ -24,6 +25,7 @@ export function SourcePane({
   activeItemId: string | null;
   onSelectMark: (itemId: string) => void;
   onAnalyzeNewMessage?: (text: string) => Promise<void>;
+  onClearRequest?: () => void;
   reanalyzing?: boolean;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -40,7 +42,6 @@ export function SourcePane({
         label: i.dimension,
       }));
 
-    // Keep superseded original quotes highlighted so the audit trail never disappears
     const superseded = Object.entries(supersededQuotes ?? {}).map(
       ([itemId, entry]) => {
         const match = items.find((i) => i.id === itemId);
@@ -88,11 +89,29 @@ export function SourcePane({
     }
   }, [activeItemId]);
 
-  const markBg = (status?: BriefItem["status"], superseded?: boolean) => {
-    if (superseded) return "var(--mark-superseded)";
-    if (status === "confirmed") return "var(--mark-confirmed)";
-    if (status === "needs_review") return "var(--mark-review)";
-    return "var(--mark-unclear)";
+  const markStyle = (
+    status?: BriefItem["status"],
+    superseded?: boolean
+  ): React.CSSProperties => {
+    if (superseded) {
+      return { backgroundColor: "var(--mark-superseded)" };
+    }
+    if (status === "confirmed") {
+      return {
+        backgroundColor: "var(--mark-confirmed)",
+        borderBottom: "1.5px solid var(--mark-confirmed-line)",
+      };
+    }
+    if (status === "needs_review") {
+      return {
+        backgroundColor: "var(--mark-review)",
+        borderBottom: "1.5px solid var(--mark-review-line)",
+      };
+    }
+    return {
+      backgroundColor: "var(--mark-unclear)",
+      borderBottom: "1.5px solid var(--mark-unclear-line)",
+    };
   };
 
   const handleMarkKeyDown = (
@@ -121,27 +140,21 @@ export function SourcePane({
     <section
       ref={containerRef}
       aria-label="Original source message"
-      className="surface-card rounded-[20px] p-5 sm:p-6 flex flex-col gap-5 lg:sticky lg:top-[86px] lg:max-h-[calc(100vh-196px)] lg:overflow-y-auto"
+      className="surface-card rounded-[18px] p-5 sm:p-6 flex flex-col gap-5 lg:sticky lg:top-[76px] lg:max-h-[calc(100vh-108px)] lg:overflow-y-auto"
     >
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--separator)] pb-3">
-        <div className="flex items-center gap-2">
-          <MessageSquareText
-            className="w-4 h-4 text-[var(--label-2)]"
-            aria-hidden="true"
-          />
-          <h2 className="text-[15px] font-semibold text-[var(--label)]">
-            Source Client Message
-          </h2>
-        </div>
-        <span className="text-[12px] text-[var(--label-3)]">
-          Preserved verbatim
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-[12px] font-semibold uppercase tracking-[0.06em] text-[var(--label-3)]">
+          Client Message
+        </h2>
+        <span className="text-[11.5px] text-[var(--label-3)]">
+          Verbatim
         </span>
       </div>
 
       {sourceMessage.trim().length === 0 ? (
         <form onSubmit={handleFreshSubmit} className="space-y-3">
-          <p className="text-[14px] text-[var(--label-2)]">
-            This workspace is empty. Paste a new client message below to analyze it right here.
+          <p className="text-[14px] text-[var(--label-2)] leading-relaxed">
+            Paste a client message below to extract a grounded brief right here.
           </p>
           <Textarea
             rows={5}
@@ -172,7 +185,7 @@ export function SourcePane({
         </form>
       ) : (
         <>
-          <div className="text-[16px] leading-[1.72] text-[var(--label)] whitespace-pre-wrap break-words font-normal">
+          <div className="text-[16px] leading-[1.78] text-[var(--label)] whitespace-pre-wrap break-words font-normal">
             {segments.map((seg, idx) => {
               if (!seg.isHighlight || seg.itemIds.length === 0) {
                 return <React.Fragment key={idx}>{seg.text}</React.Fragment>;
@@ -196,14 +209,14 @@ export function SourcePane({
                   title={tooltip}
                   onClick={() => onSelectMark(primaryTargetId)}
                   onKeyDown={(e) => handleMarkKeyDown(e, primaryTargetId)}
-                  className={`rounded-[5px] px-0.5 py-0.5 text-[var(--label)] cursor-pointer transition-hig focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
+                  className={`rounded-[4px] px-0.5 py-px text-[var(--label)] cursor-pointer transition-hig focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
                     isActive ? "quote-active" : ""
                   } ${
                     seg.superseded
                       ? "underline decoration-dashed decoration-[var(--label-3)] underline-offset-4"
                       : ""
                   }`}
-                  style={{ backgroundColor: markBg(seg.status, seg.superseded) }}
+                  style={markStyle(seg.status, seg.superseded)}
                 >
                   {seg.text}
                 </mark>
@@ -211,25 +224,24 @@ export function SourcePane({
             })}
           </div>
 
-          {/* Legend */}
-          <div className="flex flex-wrap items-center gap-3 pt-3 border-t border-[var(--separator)] text-[12px] text-[var(--label-2)]">
+          <p className="text-[11.5px] text-[var(--label-3)] flex flex-wrap items-center gap-x-3 gap-y-1">
             <span className="inline-flex items-center gap-1.5">
               <span
-                className="w-3 h-3 rounded-[4px]"
+                className="w-2.5 h-2.5 rounded-[3px]"
                 style={{ backgroundColor: "var(--mark-confirmed)" }}
               />
               Confirmed
             </span>
             <span className="inline-flex items-center gap-1.5">
               <span
-                className="w-3 h-3 rounded-[4px]"
+                className="w-2.5 h-2.5 rounded-[3px]"
                 style={{ backgroundColor: "var(--mark-unclear)" }}
               />
               Unclear
             </span>
             <span className="inline-flex items-center gap-1.5">
               <span
-                className="w-3 h-3 rounded-[4px]"
+                className="w-2.5 h-2.5 rounded-[3px]"
                 style={{ backgroundColor: "var(--mark-review)" }}
               />
               Needs review
@@ -237,35 +249,31 @@ export function SourcePane({
             {Object.keys(supersededQuotes ?? {}).length > 0 && (
               <span className="inline-flex items-center gap-1.5">
                 <span
-                  className="w-3 h-3 rounded-[4px] border border-dashed border-[var(--label-3)]"
+                  className="w-2.5 h-2.5 rounded-[3px] border border-dashed border-[var(--label-3)]"
                   style={{ backgroundColor: "var(--mark-superseded)" }}
                 />
-                Updated by reply
+                Updated
               </span>
             )}
-          </div>
+          </p>
         </>
       )}
 
       {/* Replies history */}
       {replies.length > 0 && (
-        <div className="pt-4 border-t border-[var(--separator)] space-y-4">
-          <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--label-2)]">
-            <Reply className="w-4 h-4" aria-hidden="true" />
-            <span>Client Replies ({replies.length})</span>
-          </div>
+        <div className="pt-4 border-t border-[var(--separator)] space-y-3">
+          <p className="flex items-center gap-1.5 text-[12px] font-semibold uppercase tracking-[0.05em] text-[var(--label-3)]">
+            <Reply className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Replies ({replies.length})</span>
+          </p>
           {replies.map((reply, idx) => {
             const replySegs = buildHighlightSegments(reply.text, replyTargets);
             return (
-              <div
-                key={reply.id}
-                className="rounded-[14px] p-4 bg-[var(--surface-2)] border border-[var(--separator)]"
-              >
-                <div className="flex items-center justify-between gap-2 text-[12px] text-[var(--label-3)] mb-2">
-                  <span>Reply #{idx + 1}</span>
-                  <span>{new Date(reply.at).toLocaleString()}</span>
-                </div>
-                <p className="text-[14px] leading-[1.6] text-[var(--label)] whitespace-pre-wrap break-words">
+              <div key={reply.id} className="space-y-1">
+                <p className="text-[11.5px] text-[var(--label-3)]">
+                  Reply #{idx + 1} · {new Date(reply.at).toLocaleDateString()}
+                </p>
+                <p className="text-[14.5px] leading-[1.65] text-[var(--label)] whitespace-pre-wrap break-words">
                   {replySegs.map((seg, i) => {
                     if (!seg.isHighlight || seg.itemIds.length === 0) {
                       return <React.Fragment key={i}>{seg.text}</React.Fragment>;
@@ -282,10 +290,10 @@ export function SourcePane({
                         aria-label={`Jump to ${seg.labels.join(", ") || "field"}`}
                         onClick={() => onSelectMark(targetId)}
                         onKeyDown={(e) => handleMarkKeyDown(e, targetId)}
-                        className={`rounded-[5px] px-0.5 py-0.5 text-[var(--label)] cursor-pointer transition-hig focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
+                        className={`rounded-[4px] px-0.5 py-px text-[var(--label)] cursor-pointer transition-hig focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
                           isActive ? "quote-active" : ""
                         }`}
-                        style={{ backgroundColor: markBg(seg.status, false) }}
+                        style={markStyle(seg.status, false)}
                       >
                         {seg.text}
                       </mark>
@@ -297,6 +305,34 @@ export function SourcePane({
           })}
         </div>
       )}
+
+      {/* Quiet inline privacy notice + clear action */}
+      <div className="pt-4 border-t border-[var(--separator)] text-[11.5px] leading-relaxed text-[var(--label-3)] space-y-2">
+        <p className="flex items-start gap-1.5">
+          <ShieldAlert className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+          <span>
+            Live AI sends pasted text to Google Gemini. Strip passwords and personal details first.{" "}
+            <a
+              href="https://ai.google.dev/gemini-api/terms"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-0.5 text-[var(--label-2)] hover:text-[var(--accent)] underline underline-offset-2"
+            >
+              Data policy
+              <ExternalLink className="w-2.5 h-2.5" aria-hidden="true" />
+            </a>
+          </span>
+        </p>
+        {onClearRequest && sourceMessage.trim().length > 0 && (
+          <button
+            type="button"
+            onClick={onClearRequest}
+            className="text-[11.5px] font-medium text-[var(--label-3)] hover:text-[var(--status-review-fg)] transition-hig cursor-pointer"
+          >
+            Clear workspace…
+          </button>
+        )}
+      </div>
     </section>
   );
 }

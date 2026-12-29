@@ -1,16 +1,19 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { useParams, useRouter } from "next/navigation";
+import { useParams } from "next/navigation";
 import {
   ArrowLeft,
   ArrowLeftRight,
   Check,
   ChevronDown,
-  Cpu,
-  HardDrive,
+  FileText,
   Loader2,
+  Mail,
+  MessageCircle,
+  Reply,
+  Send,
   Trash2,
 } from "lucide-react";
 import { AuthGuard } from "@/components/nav/AuthGuard";
@@ -19,24 +22,15 @@ import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { Sheet } from "@/components/ui/Sheet";
 import { ConflictBanner } from "@/components/workspace/ConflictBanner";
 import { ProgressIndicator } from "@/components/workspace/ProgressIndicator";
-import { PrivacyBanner } from "@/components/workspace/PrivacyBanner";
 import { SourcePane } from "@/components/workspace/SourcePane";
 import { BriefPane } from "@/components/workspace/BriefPane";
 import { GiverWorkspaceView } from "@/components/workspace/GiverWorkspaceView";
 import { ReplyDrawer } from "@/components/workspace/ReplyDrawer";
-import {
-  ExportBar,
-  type ExportFormat,
-} from "@/components/workspace/ExportBar";
+import type { ExportFormat } from "@/components/workspace/ExportBar";
 import { ExportPreviewSheet } from "@/components/workspace/ExportPreviewSheet";
 import { ShareSheet } from "@/components/workspace/ShareSheet";
 import { useApp } from "@/components/AppProvider";
-import {
-  dismissPrivacyBanner,
-  isPrivacyBannerDismissed,
-  loadBriefById,
-  saveBrief,
-} from "@/lib/storage";
+import { loadBriefById, saveBrief } from "@/lib/storage";
 import { reconcileConflicts } from "@/lib/meaningCheck";
 import {
   CATEGORIES,
@@ -50,14 +44,15 @@ type MobileTab = "brief" | "source";
 
 function WorkspaceInner() {
   const params = useParams<{ id: string }>();
-  const router = useRouter();
   const { role, setRole, settings, showToast } = useApp();
 
   const [brief, setBrief] = useState<Brief | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [activeItemId, setActiveItemId] = useState<string | null>(null);
   const [mobileTab, setMobileTab] = useState<MobileTab>("brief");
-  const [showPrivacy, setShowPrivacy] = useState(true);
+
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
 
   const [replyOpen, setReplyOpen] = useState(false);
   const [replySubmitting, setReplySubmitting] = useState(false);
@@ -77,11 +72,28 @@ function WorkspaceInner() {
     const frame = window.requestAnimationFrame(() => {
       setBrief(found);
       setTitleDraft(found?.title ?? "");
-      setShowPrivacy(!isPrivacyBannerDismissed());
       setLoaded(true);
     });
     return () => window.cancelAnimationFrame(frame);
   }, [params?.id]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [menuOpen]);
 
   const persist = (next: Brief) => {
     const saved = saveBrief(next);
@@ -99,7 +111,7 @@ function WorkspaceInner() {
 
   if (!brief) {
     return (
-      <div className="max-w-[560px] mx-auto px-4 py-20 text-center">
+      <div className="max-w-[520px] mx-auto px-4 py-24 text-center">
         <h1 className="text-[24px] font-semibold text-[var(--label)]">
           Brief not found
         </h1>
@@ -149,7 +161,7 @@ function WorkspaceInner() {
       setActiveItemId(match.id);
       setMobileTab("source");
     } else {
-      showToast(`Look for “${quote}” in the source message`, "info");
+      showToast(`Look for “${quote}” in the client message`, "info");
       setMobileTab("source");
     }
   };
@@ -221,12 +233,7 @@ function WorkspaceInner() {
   const handleMarkOutOfScope = (itemId: string) => {
     const nextItems = brief.items.map((item) => {
       if (item.id !== itemId) return item;
-      return {
-        ...item,
-        outOfScope: true,
-        blocking: false,
-        edited: true,
-      };
+      return { ...item, outOfScope: true, blocking: false, edited: true };
     });
     persist({ ...brief, items: nextItems });
     showToast("Marked out of scope", "info");
@@ -243,7 +250,7 @@ function WorkspaceInner() {
       };
     });
     persist({ ...brief, items: nextItems });
-    showToast("Restored original extracted value", "info");
+    showToast("Restored original value", "info");
   };
 
   const handleGiverSaveAnswers = (
@@ -289,7 +296,7 @@ function WorkspaceInner() {
       handoffStage:
         countBlockingOpen(nextItems) === 0 ? "aligned" : "answers_sent",
     });
-    showToast("Answers saved — ready to share back", "success");
+    showToast("Answers saved", "success");
   };
 
   const handleCopy = async (label: string, text: string) => {
@@ -297,7 +304,7 @@ function WorkspaceInner() {
       await navigator.clipboard.writeText(text);
       showToast(`${label} copied`, "success");
     } catch {
-      showToast("Clipboard permission denied — try copying manually.", "error");
+      showToast("Clipboard blocked — copy manually instead.", "error");
     }
   };
 
@@ -344,13 +351,14 @@ function WorkspaceInner() {
       };
 
       persist(nextBrief);
-      const summary =
+      showToast(
         updatedCount === 0
           ? "Reply saved. No open fields matched."
           : updatedCount === 1
-          ? "1 field updated from client reply."
-          : `${updatedCount} fields updated from client reply.`;
-      showToast(summary, updatedCount > 0 ? "success" : "info");
+          ? "1 field updated from reply."
+          : `${updatedCount} fields updated from reply.`,
+        updatedCount > 0 ? "success" : "info"
+      );
       return true;
     } catch {
       showToast("Network error while updating from reply.", "error");
@@ -390,7 +398,7 @@ function WorkspaceInner() {
         analyzedBy: data.analyzedBy,
       });
       setTitleDraft(data.title);
-      showToast("Workspace re-analyzed", "success");
+      showToast("Brief created", "success");
     } catch {
       showToast("Network error while analyzing.", "error");
     } finally {
@@ -460,72 +468,60 @@ function WorkspaceInner() {
   };
 
   return (
-    <div className="max-w-[1360px] mx-auto w-full px-4 sm:px-6 pt-5 pb-12 space-y-5">
-      {/* Top metadata bar */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 flex-1 space-y-1.5">
-          <div className="flex flex-wrap items-center gap-3">
-            <Link
-              href="/dashboard"
-              className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[var(--label-2)] hover:text-[var(--accent)] transition-hig rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
-              {isGiver ? "My Requests" : "Incoming Briefs"}
-            </Link>
-            <button
-              type="button"
-              onClick={() => setRole(isGiver ? "doer" : "giver")}
-              className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--label-3)] hover:text-[var(--accent)] transition-hig cursor-pointer"
-            >
-              <ArrowLeftRight className="w-3 h-3" aria-hidden="true" />
-              Switch to {isGiver ? "Task Doer" : "Task Giver"} view
-            </button>
-          </div>
+    <div className="max-w-[1240px] mx-auto w-full px-4 sm:px-6 pt-6 pb-16 space-y-5">
+      {/* Calm, single-row header — no pill soup, no floating bottom toolbar */}
+      <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-1">
+        <div className="min-w-0 flex-1 space-y-1">
+          <Link
+            href="/dashboard"
+            className="inline-flex items-center gap-1 text-[13px] font-medium text-[var(--label-2)] hover:text-[var(--accent)] transition-hig rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+            {isGiver ? "My Requests" : "Incoming Briefs"}
+          </Link>
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            {editingTitle ? (
-              <div className="flex items-center gap-2">
-                <input
-                  value={titleDraft}
-                  onChange={(e) => setTitleDraft(e.target.value)}
-                  autoFocus
-                  aria-label="Edit brief title"
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") handleSaveTitle();
-                    if (e.key === "Escape") {
-                      setTitleDraft(brief.title);
-                      setEditingTitle(false);
-                    }
-                  }}
-                  className="text-[24px] font-semibold tracking-[-0.02em] bg-[var(--surface)] border border-[var(--accent)] rounded-[10px] px-2.5 py-0.5 text-[var(--label)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-                />
-                <Button size="sm" variant="primary" onClick={handleSaveTitle}>
-                  <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                  Save
-                </Button>
-              </div>
-            ) : (
-              <h1 className="text-[24px] sm:text-[28px] font-semibold tracking-[-0.025em] text-[var(--label)]">
-                <button
-                  type="button"
-                  onClick={() => setEditingTitle(true)}
-                  title="Click to rename"
-                  className="text-left hover:text-[var(--accent)] transition-hig cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-                >
-                  {brief.title}
-                </button>
-              </h1>
-            )}
-          </div>
-        </div>
+          {editingTitle ? (
+            <div className="flex items-center gap-2 pt-0.5">
+              <input
+                value={titleDraft}
+                onChange={(e) => setTitleDraft(e.target.value)}
+                autoFocus
+                aria-label="Edit brief title"
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") handleSaveTitle();
+                  if (e.key === "Escape") {
+                    setTitleDraft(brief.title);
+                    setEditingTitle(false);
+                  }
+                }}
+                className="flex-1 max-w-[460px] text-[24px] font-semibold tracking-[-0.025em] bg-[var(--surface)] border border-[var(--accent)] rounded-[10px] px-2.5 py-0.5 text-[var(--label)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+              />
+              <Button size="sm" variant="primary" onClick={handleSaveTitle}>
+                <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                Save
+              </Button>
+            </div>
+          ) : (
+            <h1 className="text-[26px] sm:text-[30px] font-semibold tracking-[-0.025em] text-[var(--label)] leading-tight">
+              <button
+                type="button"
+                onClick={() => setEditingTitle(true)}
+                title="Click to rename"
+                className="text-left hover:text-[var(--accent)] transition-hig cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+              >
+                {brief.title}
+              </button>
+            </h1>
+          )}
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative inline-flex items-center">
+          {/* Single calm metadata line */}
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-[var(--label-2)] pt-0.5">
             <select
               aria-label="Project category"
               value={brief.category}
               onChange={(e) => handleCategoryChange(e.target.value as Category)}
-              className="h-[38px] leading-[36px] pl-3.5 pr-8 rounded-full bg-[var(--surface)] border border-[var(--separator-strong)] text-[13px] font-medium text-[var(--label)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer"
+              className="h-[26px] leading-[26px] pl-0 pr-1 bg-transparent text-[13px] font-medium text-[var(--label-2)] hover:text-[var(--label)] cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+              style={{ appearance: "auto", WebkitAppearance: "menulist" }}
             >
               {CATEGORIES.map((c) => (
                 <option key={c} value={c}>
@@ -533,41 +529,140 @@ function WorkspaceInner() {
                 </option>
               ))}
             </select>
-            <ChevronDown
-              className="w-3.5 h-3.5 text-[var(--label-2)] absolute right-2.5 pointer-events-none"
-              aria-hidden="true"
-            />
+            <span className="hidden sm:inline text-[var(--label-3)]" aria-hidden="true">·</span>
+            <ProgressIndicator openCount={openCount} />
+            <span className="hidden sm:inline text-[var(--label-3)]" aria-hidden="true">·</span>
+            <span className="text-[var(--label-3)]">
+              {brief.analyzedBy === "gemini" ? "Gemini 2.5 Flash" : "Offline demo"}
+            </span>
+          </div>
+        </div>
+
+        {/* Just 2 calm header actions */}
+        <div className="flex items-center gap-2 shrink-0">
+          <div ref={menuRef} className="relative">
+            <Button
+              size="sm"
+              variant="secondary"
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              onClick={() => setMenuOpen((prev) => !prev)}
+            >
+              <span>Export</span>
+              <ChevronDown className="w-3.5 h-3.5 text-[var(--label-3)]" aria-hidden="true" />
+            </Button>
+
+            {menuOpen && (
+              <div
+                role="menu"
+                aria-label="Export and share options"
+                className="absolute left-0 sm:left-auto sm:right-0 mt-1.5 w-[236px] sheet-surface rounded-[14px] p-1.5 z-40"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setShareOpen(true);
+                  }}
+                  className="w-full min-h-[38px] px-3 rounded-[9px] text-[13px] font-medium text-[var(--label)] hover:bg-[var(--separator)] inline-flex items-center gap-2.5 cursor-pointer"
+                >
+                  <Send className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
+                  {isGiver ? "Share Answers Link" : "Send Questions Link"}
+                </button>
+
+                <div className="my-1 border-t border-[var(--separator)]" />
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setPreviewFormat("whatsapp");
+                  }}
+                  className="w-full min-h-[38px] px-3 rounded-[9px] text-[13px] text-[var(--label)] hover:bg-[var(--separator)] inline-flex items-center gap-2.5 cursor-pointer"
+                >
+                  <MessageCircle className="w-3.5 h-3.5 text-[var(--label-2)]" aria-hidden="true" />
+                  WhatsApp Message
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setPreviewFormat("email");
+                  }}
+                  className="w-full min-h-[38px] px-3 rounded-[9px] text-[13px] text-[var(--label)] hover:bg-[var(--separator)] inline-flex items-center gap-2.5 cursor-pointer"
+                >
+                  <Mail className="w-3.5 h-3.5 text-[var(--label-2)]" aria-hidden="true" />
+                  Formal Email
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setPreviewFormat("markdown");
+                  }}
+                  className="w-full min-h-[38px] px-3 rounded-[9px] text-[13px] text-[var(--label)] hover:bg-[var(--separator)] inline-flex items-center gap-2.5 cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5 text-[var(--label-2)]" aria-hidden="true" />
+                  Markdown Brief (.md)
+                </button>
+
+                <div className="my-1 border-t border-[var(--separator)]" />
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setRole(isGiver ? "doer" : "giver");
+                  }}
+                  className="w-full min-h-[38px] px-3 rounded-[9px] text-[13px] text-[var(--label)] hover:bg-[var(--separator)] inline-flex items-center gap-2.5 cursor-pointer"
+                >
+                  <ArrowLeftRight className="w-3.5 h-3.5 text-[var(--label-2)]" aria-hidden="true" />
+                  Switch to {isGiver ? "Task Doer" : "Task Giver"}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setClearOpen(true);
+                  }}
+                  className="w-full min-h-[38px] px-3 rounded-[9px] text-[13px] text-[var(--status-review-fg)] hover:bg-[var(--status-review-bg)] inline-flex items-center gap-2.5 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  Clear Workspace…
+                </button>
+              </div>
+            )}
           </div>
 
-          <span className="h-[38px] inline-flex items-center gap-1.5 px-3 rounded-full bg-[var(--surface)] border border-[var(--separator)] text-[12px] font-medium text-[var(--label-2)]">
-            {brief.analyzedBy === "gemini" ? (
-              <>
-                <Cpu className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
-                Gemini 2.5 Flash
-              </>
-            ) : (
-              <>
-                <HardDrive className="w-3.5 h-3.5 text-[var(--label-2)]" aria-hidden="true" />
-                Offline demo
-              </>
-            )}
-          </span>
-
-          <ProgressIndicator openCount={openCount} />
+          {isGiver ? (
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={() => setShareOpen(true)}
+            >
+              <Send className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Share Answers</span>
+            </Button>
+          ) : (
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={() => setReplyOpen(true)}
+            >
+              <Reply className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Add Reply</span>
+            </Button>
+          )}
         </div>
-      </div>
+      </header>
 
-      {/* Privacy Banner */}
-      {showPrivacy && !isGiver && (
-        <PrivacyBanner
-          onDismiss={() => {
-            dismissPrivacyBanner();
-            setShowPrivacy(false);
-          }}
-        />
-      )}
-
-      {/* Conflict & Risk Warnings */}
+      {/* Single compact conflict strip */}
       <ConflictBanner
         conflicts={brief.conflicts}
         onSelectQuote={handleSelectConflictQuote}
@@ -589,14 +684,14 @@ function WorkspaceInner() {
               value={mobileTab}
               onChange={setMobileTab}
               options={[
-                { value: "brief", label: "Editable Brief" },
-                { value: "source", label: "Source Message" },
+                { value: "brief", label: "Brief" },
+                { value: "source", label: "Client Message" },
               ]}
             />
           </div>
 
-          {/* Split-screen solid opaque workspace */}
-          <div className="grid lg:grid-cols-12 gap-5 items-start">
+          {/* Spacious, clean split-screen workspace */}
+          <div className="grid lg:grid-cols-12 gap-6 items-start">
             <div
               className={`lg:col-span-5 ${
                 mobileTab === "source" ? "block" : "hidden lg:block"
@@ -610,6 +705,7 @@ function WorkspaceInner() {
                 activeItemId={activeItemId}
                 onSelectMark={handleSelectSourceMark}
                 onAnalyzeNewMessage={handleAnalyzeNewInWorkspace}
+                onClearRequest={() => setClearOpen(true)}
                 reanalyzing={reanalyzing}
               />
             </div>
@@ -632,15 +728,6 @@ function WorkspaceInner() {
           </div>
         </>
       )}
-
-      {/* Floating Liquid Glass Export / Share Toolbar */}
-      <ExportBar
-        role={role}
-        onPreviewExport={(fmt) => setPreviewFormat(fmt)}
-        onOpenShare={() => setShareOpen(true)}
-        onOpenReply={() => setReplyOpen(true)}
-        onClearWorkspace={() => setClearOpen(true)}
-      />
 
       {/* Export Preview Sheet */}
       <ExportPreviewSheet
@@ -672,7 +759,7 @@ function WorkspaceInner() {
         open={clearOpen}
         onClose={() => setClearOpen(false)}
         title="Clear Workspace?"
-        description="This clears the source message, all replies, and resets every brief field back to “To be confirmed”. You can paste a new message right afterward."
+        description="This clears the message and replies, resetting every field to “To be confirmed”. You can paste a new message right afterward."
       >
         <div className="flex items-center justify-end gap-2 pt-2">
           <Button variant="secondary" onClick={() => setClearOpen(false)}>
@@ -682,15 +769,6 @@ function WorkspaceInner() {
             <Trash2 className="w-4 h-4" aria-hidden="true" />
             Clear Workspace
           </Button>
-        </div>
-        <div className="mt-4 pt-3 border-t border-[var(--separator)] flex justify-start">
-          <button
-            type="button"
-            onClick={() => router.push("/dashboard")}
-            className="text-[13px] text-[var(--label-2)] hover:text-[var(--label)] cursor-pointer"
-          >
-            Return to dashboard instead
-          </button>
         </div>
       </Sheet>
     </div>

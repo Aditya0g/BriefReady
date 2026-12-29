@@ -1,36 +1,19 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import { Ban } from "lucide-react";
-import { STATUS_META } from "@/components/ui/StatusBadge";
+import { StatusBadge } from "@/components/ui/StatusBadge";
+import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { BriefItemRow } from "@/components/workspace/BriefItemRow";
 import type { BriefItem, ItemStatus } from "@/lib/types";
 
-const SECTION_ORDER: Array<{
-  status: ItemStatus;
-  title: string;
-  subtitle: string;
-}> = [
-  {
-    status: "confirmed",
-    title: "Confirmed",
-    subtitle: "Directly stated by the client with verified verbatim quote proof.",
-  },
-  {
-    status: "unclear",
-    title: "Unclear",
-    subtitle: "Mentioned vaguely — clarify with the client before quoting.",
-  },
-  {
-    status: "needs_review",
-    title: "Needs Review",
-    subtitle: "Contains negation, hedging, or failed quote verification.",
-  },
-  {
-    status: "missing",
-    title: "Missing",
-    subtitle: "Not stated anywhere in the message — strictly marked To be confirmed.",
-  },
+type BriefFilter = "all" | "open" | "confirmed";
+
+const SECTION_ORDER: ItemStatus[] = [
+  "needs_review",
+  "unclear",
+  "confirmed",
+  "missing",
 ];
 
 export function BriefPane({
@@ -50,82 +33,80 @@ export function BriefPane({
   onMarkOutOfScope: (itemId: string) => void;
   onReset: (itemId: string) => void;
 }) {
+  const [filter, setFilter] = useState<BriefFilter>("all");
+
+  const activeItems = items.filter((i) => !i.outOfScope);
+  const openCount = activeItems.filter((i) => i.status !== "confirmed").length;
+  const confirmedCount = activeItems.filter((i) => i.status === "confirmed").length;
   const outOfScopeItems = items.filter((i) => i.outOfScope);
 
+  const visibleStatuses = SECTION_ORDER.filter((status) => {
+    if (filter === "open") return status !== "confirmed";
+    if (filter === "confirmed") return status === "confirmed";
+    return true;
+  });
+
   return (
-    <div className="space-y-5 pb-32">
-      {SECTION_ORDER.map(({ status, title, subtitle }) => {
-        const sectionItems = items.filter(
-          (i) => i.status === status && !i.outOfScope
-        );
-        const { Icon, fg } = STATUS_META[status];
+    <div className="space-y-6 pb-12">
+      {/* Compact filter bar */}
+      <div className="flex items-center justify-between gap-3">
+        <SegmentedControl<BriefFilter>
+          ariaLabel="Filter brief items"
+          value={filter}
+          onChange={setFilter}
+          options={[
+            { value: "all", label: "All", count: activeItems.length },
+            { value: "open", label: "Open", count: openCount },
+            { value: "confirmed", label: "Confirmed", count: confirmedCount },
+          ]}
+        />
+      </div>
+
+      {/* Grouped hairline sections (empty sections hidden for zero clutter) */}
+      {visibleStatuses.map((status) => {
+        const sectionItems = activeItems.filter((i) => i.status === status);
+        if (sectionItems.length === 0) return null;
+
         return (
-          <section
-            key={status}
-            aria-label={title}
-            className="surface-card rounded-[20px] p-5"
-          >
-            <div className="flex items-start justify-between gap-3 mb-3.5">
-              <div>
-                <h3 className="flex items-center gap-2 text-[16px] font-semibold text-[var(--label)]">
-                  <Icon
-                    className="w-4 h-4 shrink-0"
-                    style={{ color: fg }}
-                    aria-hidden="true"
-                  />
-                  <span>{title}</span>
-                  <span className="text-[13px] font-medium text-[var(--label-3)] tabular-nums">
-                    ({sectionItems.length})
-                  </span>
-                </h3>
-                <p className="mt-0.5 text-[13px] text-[var(--label-2)]">
-                  {subtitle}
-                </p>
-              </div>
+          <section key={status} aria-label={status}>
+            <div className="flex items-center gap-2 mb-2 px-1">
+              <StatusBadge status={status} />
+              <span className="text-[12.5px] font-medium text-[var(--label-3)] tabular-nums">
+                {sectionItems.length}
+              </span>
             </div>
 
-            {sectionItems.length === 0 ? (
-              <p className="text-[13px] text-[var(--label-3)] italic py-2">
-                No items in {title.toLowerCase()}.
-              </p>
-            ) : (
-              <div className="space-y-2.5">
-                {sectionItems.map((item) => (
-                  <BriefItemRow
-                    key={item.id}
-                    item={item}
-                    highlighted={activeItemId === item.id}
-                    onFocusQuote={onFocusQuote}
-                    onSaveEdit={onSaveEdit}
-                    onApplySuggestion={onApplySuggestion}
-                    onMarkOutOfScope={onMarkOutOfScope}
-                    onReset={onReset}
-                  />
-                ))}
-              </div>
-            )}
+            <div className="surface-card rounded-[16px] divide-y divide-[var(--separator)] overflow-hidden">
+              {sectionItems.map((item) => (
+                <BriefItemRow
+                  key={item.id}
+                  item={item}
+                  highlighted={activeItemId === item.id}
+                  onFocusQuote={onFocusQuote}
+                  onSaveEdit={onSaveEdit}
+                  onApplySuggestion={onApplySuggestion}
+                  onMarkOutOfScope={onMarkOutOfScope}
+                  onReset={onReset}
+                />
+              ))}
+            </div>
           </section>
         );
       })}
 
-      {outOfScopeItems.length > 0 && (
-        <section
-          aria-label="Out of Scope"
-          className="surface-card rounded-[20px] p-5"
-        >
-          <div className="mb-3.5">
-            <h3 className="flex items-center gap-2 text-[16px] font-semibold text-[var(--label)]">
-              <Ban className="w-4 h-4 text-[var(--label-2)]" aria-hidden="true" />
-              <span>Out of Scope</span>
-              <span className="text-[13px] font-medium text-[var(--label-3)] tabular-nums">
-                ({outOfScopeItems.length})
-              </span>
-            </h3>
-            <p className="mt-0.5 text-[13px] text-[var(--label-2)]">
-              Explicitly excluded from this project. Use Reset to bring any item back.
-            </p>
+      {filter === "all" && outOfScopeItems.length > 0 && (
+        <section aria-label="Out of Scope">
+          <div className="flex items-center gap-2 mb-2 px-1">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[12px] font-semibold border border-[var(--separator)] bg-[var(--surface-inset)] text-[var(--label-2)]">
+              <Ban className="w-3.5 h-3.5" aria-hidden="true" />
+              Out of Scope
+            </span>
+            <span className="text-[12.5px] font-medium text-[var(--label-3)] tabular-nums">
+              {outOfScopeItems.length}
+            </span>
           </div>
-          <div className="space-y-2.5">
+
+          <div className="surface-card rounded-[16px] divide-y divide-[var(--separator)] overflow-hidden">
             {outOfScopeItems.map((item) => (
               <BriefItemRow
                 key={item.id}

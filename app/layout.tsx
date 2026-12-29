@@ -41,8 +41,8 @@ export default function RootLayout({
         <AppProvider>
           <Suspense
             fallback={
-              <header className="sticky top-0 z-40 px-3 sm:px-6 pt-2.5 pb-1">
-                <div className="mx-auto max-w-[1280px] h-[54px] px-4 rounded-full glass" />
+              <header className="sticky top-0 z-40 glass-bar">
+                <div className="mx-auto max-w-[1240px] h-[52px] px-4 sm:px-6" />
               </header>
             }
           >

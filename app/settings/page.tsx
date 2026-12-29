@@ -4,18 +4,10 @@ import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
-  CheckCircle2,
-  ClipboardEdit,
   Eye,
   EyeOff,
-  KeyRound,
   LogOut,
-  Monitor,
-  Moon,
-  ShieldAlert,
-  Sun,
   Trash2,
-  Wrench,
 } from "lucide-react";
 import { AuthGuard } from "@/components/nav/AuthGuard";
 import { Button } from "@/components/ui/Button";
@@ -65,30 +57,20 @@ function SettingsContent() {
     if (!cleaned) {
       setKeyError(null);
       updateSettings({ geminiApiKey: undefined });
-      showToast("Custom API key removed", "info");
+      showToast("Key removed", "info");
       return;
     }
     if (!GEMINI_KEY_FORMAT.test(cleaned)) {
-      setKeyError(
-        'That does not look like a Google AI Studio key (keys usually start with "AIza…").'
-      );
+      setKeyError('Google Gemini keys usually start with "AIza…".');
       return;
     }
     setKeyError(null);
     updateSettings({ geminiApiKey: cleaned });
-    showToast("Custom Gemini key saved", "success");
-  };
-
-  const handleClearKey = () => {
-    setApiKeyInput("");
-    setKeyError(null);
-    updateSettings({ geminiApiKey: undefined });
-    showToast("Custom API key removed", "info");
+    showToast("Gemini key saved", "success");
   };
 
   const handleSignOut = () => {
     signOut();
-    showToast("Signed out", "info");
     router.push("/signin");
   };
 
@@ -100,55 +82,37 @@ function SettingsContent() {
     router.push("/");
   };
 
-  const aiStatus = settings.geminiApiKey
-    ? {
-        label: "Custom browser key saved",
-        tone: "active" as const,
-      }
+  const aiLabel = settings.geminiApiKey
+    ? "Custom key saved"
     : serverKeyConfigured
-    ? {
-        label: "Live Gemini active",
-        tone: "active" as const,
-      }
-    : {
-        label: "Offline demo mode active",
-        tone: "neutral" as const,
-      };
+    ? "Live AI active"
+    : "Offline demo";
 
   return (
-    <div className="max-w-[760px] mx-auto w-full px-4 sm:px-6 py-8 sm:py-10 space-y-8">
-      <div>
-        <h1 className="text-[32px] font-semibold tracking-[-0.025em] text-[var(--label)]">
-          Settings
-        </h1>
-        <p className="mt-1 text-[15px] text-[var(--label-2)]">
-          Manage your role, appearance, AI connection, and privacy preferences.
-        </p>
-      </div>
+    <div className="max-w-[640px] mx-auto w-full px-4 sm:px-6 py-8 sm:py-12 space-y-6">
+      <h1 className="text-[32px] font-semibold tracking-[-0.025em] text-[var(--label)]">
+        Settings
+      </h1>
 
-      {/* Role switcher */}
-      <section aria-label="Role" className="space-y-2">
-        <h2 className="px-2 text-[12px] font-semibold uppercase tracking-[0.06em] text-[var(--label-3)]">
-          Your Role
-        </h2>
-        <div className="surface-card rounded-[18px] p-5 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            {role === "giver" ? (
-              <ClipboardEdit className="w-5 h-5 text-[var(--accent)]" aria-hidden="true" />
-            ) : (
-              <Wrench className="w-5 h-5 text-[var(--accent)]" aria-hidden="true" />
-            )}
-            <div>
-              <p className="text-[15px] font-semibold text-[var(--label)]">
-                {role === "giver" ? "Task Giver" : "Task Doer"}
-              </p>
-              <p className="text-[13px] text-[var(--label-2)]">
-                {role === "giver"
-                  ? "Write guided requests and answer open questions."
-                  : "Review incoming messages, verify quotes, and ask questions."}
-              </p>
-            </div>
+      {/* General grouped list (macOS Settings style) */}
+      <div className="surface-card rounded-[16px] divide-y divide-[var(--separator)] overflow-hidden">
+        <div className="px-5 py-4 flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <p className="text-[14.5px] font-semibold text-[var(--label)]">
+              {session?.name}
+            </p>
+            <p className="text-[13px] text-[var(--label-2)]">
+              {session?.isGuest ? "Guest profile" : session?.email}
+            </p>
           </div>
+          <Button variant="secondary" size="sm" onClick={handleSignOut}>
+            <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+            Sign Out
+          </Button>
+        </div>
+
+        <div className="px-5 py-4 flex flex-wrap items-center justify-between gap-4">
+          <p className="text-[14.5px] font-medium text-[var(--label)]">Role</p>
           <SegmentedControl<UserRole>
             ariaLabel="Switch role"
             value={role}
@@ -160,64 +124,20 @@ function SettingsContent() {
               );
             }}
             options={[
-              { value: "giver", label: "Task Giver" },
               { value: "doer", label: "Task Doer" },
+              { value: "giver", label: "Task Giver" },
             ]}
           />
         </div>
-      </section>
 
-      {/* Account group */}
-      <section aria-label="Account" className="space-y-2">
-        <h2 className="px-2 text-[12px] font-semibold uppercase tracking-[0.06em] text-[var(--label-3)]">
-          Account
-        </h2>
-        <div className="surface-card rounded-[18px] p-5 flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <p className="text-[16px] font-semibold text-[var(--label)]">
-              {session?.name}
-            </p>
-            <p className="text-[14px] text-[var(--label-2)]">
-              {session?.isGuest ? "Guest profile (this device only)" : session?.email}
-            </p>
-          </div>
-          <Button variant="secondary" size="sm" onClick={handleSignOut}>
-            <LogOut className="w-4 h-4" aria-hidden="true" />
-            Sign Out
-          </Button>
-        </div>
-      </section>
-
-      {/* Appearance group */}
-      <section aria-label="Appearance" className="space-y-2">
-        <h2 className="px-2 text-[12px] font-semibold uppercase tracking-[0.06em] text-[var(--label-3)]">
-          Appearance
-        </h2>
-        <div className="surface-card rounded-[18px] p-5 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            {theme === "dark" ? (
-              <Moon className="w-5 h-5 text-[var(--label-2)]" aria-hidden="true" />
-            ) : theme === "light" ? (
-              <Sun className="w-5 h-5 text-[var(--label-2)]" aria-hidden="true" />
-            ) : (
-              <Monitor className="w-5 h-5 text-[var(--label-2)]" aria-hidden="true" />
-            )}
-            <div>
-              <p className="text-[15px] font-semibold text-[var(--label)]">
-                Theme
-              </p>
-              <p className="text-[13px] text-[var(--label-2)]">
-                Match your device or choose Light or Dark.
-              </p>
-            </div>
-          </div>
+        <div className="px-5 py-4 flex flex-wrap items-center justify-between gap-4">
+          <p className="text-[14.5px] font-medium text-[var(--label)]">
+            Appearance
+          </p>
           <SegmentedControl<ThemeMode>
             ariaLabel="Appearance theme"
             value={theme}
-            onChange={(next) => {
-              setTheme(next);
-              showToast(`Theme set to ${next}`, "info");
-            }}
+            onChange={setTheme}
             options={[
               { value: "light", label: "Light" },
               { value: "dark", label: "Dark" },
@@ -225,63 +145,44 @@ function SettingsContent() {
             ]}
           />
         </div>
-      </section>
+      </div>
 
-      {/* AI Provider group */}
-      <section aria-label="AI Provider" className="space-y-2">
-        <h2 className="px-2 text-[12px] font-semibold uppercase tracking-[0.06em] text-[var(--label-3)]">
-          AI Connection
-        </h2>
-        <div className="surface-card rounded-[18px] p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-[15px] font-semibold text-[var(--label)]">
-              <KeyRound className="w-4 h-4 text-[var(--accent)]" aria-hidden="true" />
-              <span>Personal Google Gemini Key</span>
-            </div>
-            <span
-              className="inline-flex items-center gap-1.5 text-[12px] font-medium px-2.5 py-1 rounded-full border"
-              style={{
-                color:
-                  aiStatus.tone === "active"
-                    ? "var(--status-confirmed-fg)"
-                    : "var(--label-2)",
-                backgroundColor:
-                  aiStatus.tone === "active"
-                    ? "var(--status-confirmed-bg)"
-                    : "var(--surface-inset)",
-                borderColor:
-                  aiStatus.tone === "active"
-                    ? "var(--status-confirmed-border)"
-                    : "var(--separator)",
-              }}
-            >
-              <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-              {aiStatus.label}
-            </span>
-          </div>
+      {/* AI Connection */}
+      <section className="space-y-2">
+        <div className="flex items-center justify-between px-1">
+          <h2 className="text-[12px] font-semibold uppercase tracking-[0.06em] text-[var(--label-3)]">
+            AI Connection
+          </h2>
+          <span className="text-[12px] font-medium text-[var(--label-2)]">
+            {aiLabel}
+          </span>
+        </div>
 
-          <p className="text-[13px] text-[var(--label-2)] leading-relaxed">
-            Optional. BriefReady works offline out of the box using the built-in analyzer. Add your own Google Gemini key to run live analysis — it stays on this device and is never included in share links.
+        <form
+          onSubmit={handleSaveKey}
+          className="surface-card rounded-[16px] p-5 space-y-3"
+        >
+          <p className="text-[13px] text-[var(--label-2)]">
+            Optional Google Gemini key. Stays in this browser and is never included in share links.
           </p>
-
-          <form onSubmit={handleSaveKey} className="space-y-3">
-            <div className="relative">
+          <div className="flex flex-col sm:flex-row gap-2">
+            <div className="relative flex-1">
               <Input
                 type={showKey ? "text" : "password"}
                 aria-label="Google Gemini API key"
-                placeholder="AIza..."
+                placeholder="AIza…"
                 value={apiKeyInput}
                 onChange={(e) => {
                   setApiKeyInput(e.target.value);
                   setKeyError(null);
                 }}
-                className="pr-12 font-mono text-[14px]"
+                className="pr-11 font-mono text-[13.5px] min-h-[40px]"
               />
               <button
                 type="button"
                 onClick={() => setShowKey((prev) => !prev)}
-                aria-label={showKey ? "Hide API key" : "Show API key"}
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[40px] min-h-[40px] rounded-full inline-flex items-center justify-center text-[var(--label-2)] hover:text-[var(--label)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                aria-label={showKey ? "Hide key" : "Show key"}
+                className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[36px] min-h-[36px] rounded-full inline-flex items-center justify-center text-[var(--label-3)] hover:text-[var(--label)] cursor-pointer"
               >
                 {showKey ? (
                   <EyeOff className="w-4 h-4" aria-hidden="true" />
@@ -290,52 +191,34 @@ function SettingsContent() {
                 )}
               </button>
             </div>
-            {keyError && (
-              <p className="text-[13px] text-[var(--status-unclear-fg)] flex items-start gap-1.5">
-                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-                <span>{keyError}</span>
-              </p>
-            )}
-            <div className="flex flex-wrap items-center gap-2">
-              <Button type="submit" size="sm" variant="primary">
-                Save Key
-              </Button>
-              {settings.geminiApiKey && (
-                <Button size="sm" variant="secondary" onClick={handleClearKey}>
-                  Remove Key
-                </Button>
-              )}
-            </div>
-          </form>
-        </div>
+            <Button type="submit" size="sm" variant="primary">
+              Save
+            </Button>
+          </div>
+          {keyError && (
+            <p className="text-[12.5px] text-[var(--status-unclear-fg)] flex items-center gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>{keyError}</span>
+            </p>
+          )}
+        </form>
       </section>
 
-      {/* Privacy & Data group */}
-      <section aria-label="Privacy and Data" className="space-y-2">
-        <h2 className="px-2 text-[12px] font-semibold uppercase tracking-[0.06em] text-[var(--label-3)]">
-          Privacy &amp; Data
+      {/* Data */}
+      <section className="space-y-2">
+        <h2 className="px-1 text-[12px] font-semibold uppercase tracking-[0.06em] text-[var(--label-3)]">
+          Privacy
         </h2>
-        <div className="surface-card rounded-[18px] p-5 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-start gap-3 max-w-[460px]">
-            <ShieldAlert
-              className="w-5 h-5 text-[var(--status-review-fg)] shrink-0 mt-0.5"
-              aria-hidden="true"
-            />
-            <div>
-              <p className="text-[15px] font-semibold text-[var(--label)]">
-                Delete All Data on This Device
-              </p>
-              <p className="text-[13px] text-[var(--label-2)] mt-0.5">
-                Removes all saved briefs, requests, profiles, and your personal AI key from this browser.
-              </p>
-            </div>
-          </div>
+        <div className="surface-card rounded-[16px] px-5 py-4 flex flex-wrap items-center justify-between gap-4">
+          <p className="text-[14px] text-[var(--label-2)]">
+            Delete all briefs, profiles, and settings on this device.
+          </p>
           <Button
             variant="destructive"
             size="sm"
             onClick={() => setDeleteOpen(true)}
           >
-            <Trash2 className="w-4 h-4" aria-hidden="true" />
+            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
             Delete All Data
           </Button>
         </div>
@@ -345,14 +228,13 @@ function SettingsContent() {
         open={deleteOpen}
         onClose={() => setDeleteOpen(false)}
         title="Delete all data on this device?"
-        description="This permanently clears every brief, request, profile, and setting saved in this browser."
+        description="Removes every brief, request, profile, and setting saved in this browser."
       >
-        <div className="flex items-center justify-end gap-2 pt-2">
+        <div className="flex items-center justify-end gap-2 pt-1">
           <Button variant="secondary" onClick={() => setDeleteOpen(false)}>
             Cancel
           </Button>
           <Button variant="destructive" onClick={handleDeleteAll}>
-            <Trash2 className="w-4 h-4" aria-hidden="true" />
             Delete Everything
           </Button>
         </div>

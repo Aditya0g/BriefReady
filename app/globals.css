@@ -1,25 +1,25 @@
 @import "tailwindcss";
 
-/* Apple Human Interface Guidelines (2026) Design Tokens */
+/* Apple Human Interface Guidelines (2026) — Calm, Spacious, Uncluttered Tokens */
 :root {
   color-scheme: light;
   --bg: #f5f5f7;
   --surface: #ffffff;
-  --surface-2: #fafafc;
-  --surface-inset: #f2f2f7;
+  --surface-2: #f9f9fb;
+  --surface-inset: #f0f0f3;
   --label: #1d1d1f;
   --label-2: #6e6e73;
-  --label-3: #86868b;
-  --separator: rgba(0, 0, 0, 0.1);
-  --separator-strong: rgba(0, 0, 0, 0.16);
+  --label-3: #8e8e93;
+  --separator: rgba(0, 0, 0, 0.07);
+  --separator-strong: rgba(0, 0, 0, 0.14);
   --accent: #0071e3;
   --accent-hover: #0062c4;
-  --accent-soft: rgba(0, 113, 227, 0.1);
+  --accent-soft: rgba(0, 113, 227, 0.09);
 
-  /* Liquid Glass — ONLY for navbars & floating toolbars */
-  --glass: rgba(255, 255, 255, 0.8);
+  /* Liquid Glass — ONLY for top nav bar, floating menus/popovers & modal sheets */
+  --glass: rgba(255, 255, 255, 0.78);
   --glass-border: rgba(0, 0, 0, 0.08);
-  --glass-shadow: 0 8px 32px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.04);
+  --glass-shadow: 0 8px 30px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.04);
 
   /* High-opacity frosted surface for modal sheets & drawers (WCAG legibility) */
   --sheet-surface: rgba(255, 255, 255, 0.96);
@@ -27,28 +27,31 @@
   /* Semantic Status (WCAG AA+ contrast on solid surfaces) */
   --status-confirmed-fg: #1b6b2f;
   --status-confirmed-bg: #eaf6ed;
-  --status-confirmed-border: #b8e1c2;
+  --status-confirmed-border: rgba(27, 107, 47, 0.18);
 
   --status-unclear-fg: #9a4a00;
   --status-unclear-bg: #fff4e6;
-  --status-unclear-border: #f3d1a4;
+  --status-unclear-border: rgba(154, 74, 0, 0.18);
 
-  --status-missing-fg: #4b4b50;
+  --status-missing-fg: #545459;
   --status-missing-bg: #f2f2f5;
-  --status-missing-border: #d8d8de;
+  --status-missing-border: rgba(0, 0, 0, 0.09);
 
   --status-review-fg: #b31222;
-  --status-review-bg: #fdecef;
-  --status-review-border: #f5c2c9;
+  --status-review-bg: #fdf1f2;
+  --status-review-border: rgba(179, 18, 34, 0.18);
 
-  /* Highlight marks inside verbatim source pane */
-  --mark-confirmed: rgba(27, 107, 47, 0.15);
-  --mark-unclear: rgba(178, 80, 0, 0.18);
-  --mark-review: rgba(215, 0, 21, 0.15);
-  --mark-superseded: rgba(110, 110, 115, 0.14);
+  /* Subtle highlight marks inside verbatim source document */
+  --mark-confirmed: rgba(27, 107, 47, 0.13);
+  --mark-confirmed-line: rgba(27, 107, 47, 0.38);
+  --mark-unclear: rgba(178, 80, 0, 0.15);
+  --mark-unclear-line: rgba(178, 80, 0, 0.42);
+  --mark-review: rgba(215, 0, 21, 0.13);
+  --mark-review-line: rgba(215, 0, 21, 0.4);
+  --mark-superseded: rgba(110, 110, 115, 0.12);
   --mark-active-ring: #0071e3;
 
-  --card-shadow: 0 1px 3px rgba(0, 0, 0, 0.04), 0 1px 2px rgba(0, 0, 0, 0.03);
+  --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.025);
 }
 
 [data-theme="dark"] {
@@ -60,41 +63,44 @@
   --label: #f5f5f7;
   --label-2: #a1a1a6;
   --label-3: #8e8e93;
-  --separator: rgba(255, 255, 255, 0.12);
-  --separator-strong: rgba(255, 255, 255, 0.2);
+  --separator: rgba(255, 255, 255, 0.09);
+  --separator-strong: rgba(255, 255, 255, 0.18);
   --accent: #2997ff;
   --accent-hover: #47a6ff;
-  --accent-soft: rgba(41, 151, 255, 0.18);
+  --accent-soft: rgba(41, 151, 255, 0.16);
 
-  --glass: rgba(28, 28, 30, 0.82);
-  --glass-border: rgba(255, 255, 255, 0.14);
+  --glass: rgba(28, 28, 30, 0.8);
+  --glass-border: rgba(255, 255, 255, 0.12);
   --glass-shadow: 0 12px 36px rgba(0, 0, 0, 0.5), 0 1px 2px rgba(0, 0, 0, 0.4);
 
   --sheet-surface: rgba(28, 28, 30, 0.96);
 
   --status-confirmed-fg: #6ee787;
-  --status-confirmed-bg: rgba(48, 209, 88, 0.16);
-  --status-confirmed-border: rgba(48, 209, 88, 0.34);
+  --status-confirmed-bg: rgba(48, 209, 88, 0.13);
+  --status-confirmed-border: rgba(48, 209, 88, 0.28);
 
   --status-unclear-fg: #ffc061;
-  --status-unclear-bg: rgba(255, 159, 10, 0.16);
-  --status-unclear-border: rgba(255, 159, 10, 0.34);
+  --status-unclear-bg: rgba(255, 159, 10, 0.14);
+  --status-unclear-border: rgba(255, 159, 10, 0.28);
 
   --status-missing-fg: #c7c7cc;
-  --status-missing-bg: rgba(142, 142, 147, 0.18);
-  --status-missing-border: rgba(142, 142, 147, 0.34);
+  --status-missing-bg: rgba(142, 142, 147, 0.14);
+  --status-missing-border: rgba(142, 142, 147, 0.26);
 
   --status-review-fg: #ff8590;
-  --status-review-bg: rgba(255, 69, 58, 0.18);
-  --status-review-border: rgba(255, 69, 58, 0.36);
+  --status-review-bg: rgba(255, 69, 58, 0.14);
+  --status-review-border: rgba(255, 69, 58, 0.28);
 
-  --mark-confirmed: rgba(48, 209, 88, 0.24);
-  --mark-unclear: rgba(255, 159, 10, 0.26);
-  --mark-review: rgba(255, 69, 58, 0.24);
-  --mark-superseded: rgba(142, 142, 147, 0.22);
+  --mark-confirmed: rgba(48, 209, 88, 0.19);
+  --mark-confirmed-line: rgba(110, 231, 135, 0.45);
+  --mark-unclear: rgba(255, 159, 10, 0.21);
+  --mark-unclear-line: rgba(255, 192, 97, 0.45);
+  --mark-review: rgba(255, 69, 58, 0.2);
+  --mark-review-line: rgba(255, 133, 144, 0.45);
+  --mark-superseded: rgba(142, 142, 147, 0.2);
   --mark-active-ring: #2997ff;
 
-  --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --card-shadow: none;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -107,41 +113,44 @@
     --label: #f5f5f7;
     --label-2: #a1a1a6;
     --label-3: #8e8e93;
-    --separator: rgba(255, 255, 255, 0.12);
-    --separator-strong: rgba(255, 255, 255, 0.2);
+    --separator: rgba(255, 255, 255, 0.09);
+    --separator-strong: rgba(255, 255, 255, 0.18);
     --accent: #2997ff;
     --accent-hover: #47a6ff;
-    --accent-soft: rgba(41, 151, 255, 0.18);
+    --accent-soft: rgba(41, 151, 255, 0.16);
 
-    --glass: rgba(28, 28, 30, 0.82);
-    --glass-border: rgba(255, 255, 255, 0.14);
+    --glass: rgba(28, 28, 30, 0.8);
+    --glass-border: rgba(255, 255, 255, 0.12);
     --glass-shadow: 0 12px 36px rgba(0, 0, 0, 0.5), 0 1px 2px rgba(0, 0, 0, 0.4);
 
     --sheet-surface: rgba(28, 28, 30, 0.96);
 
     --status-confirmed-fg: #6ee787;
-    --status-confirmed-bg: rgba(48, 209, 88, 0.16);
-    --status-confirmed-border: rgba(48, 209, 88, 0.34);
+    --status-confirmed-bg: rgba(48, 209, 88, 0.13);
+    --status-confirmed-border: rgba(48, 209, 88, 0.28);
 
     --status-unclear-fg: #ffc061;
-    --status-unclear-bg: rgba(255, 159, 10, 0.16);
-    --status-unclear-border: rgba(255, 159, 10, 0.34);
+    --status-unclear-bg: rgba(255, 159, 10, 0.14);
+    --status-unclear-border: rgba(255, 159, 10, 0.28);
 
     --status-missing-fg: #c7c7cc;
-    --status-missing-bg: rgba(142, 142, 147, 0.18);
-    --status-missing-border: rgba(142, 142, 147, 0.34);
+    --status-missing-bg: rgba(142, 142, 147, 0.14);
+    --status-missing-border: rgba(142, 142, 147, 0.26);
 
     --status-review-fg: #ff8590;
-    --status-review-bg: rgba(255, 69, 58, 0.18);
-    --status-review-border: rgba(255, 69, 58, 0.36);
+    --status-review-bg: rgba(255, 69, 58, 0.14);
+    --status-review-border: rgba(255, 69, 58, 0.28);
 
-    --mark-confirmed: rgba(48, 209, 88, 0.24);
-    --mark-unclear: rgba(255, 159, 10, 0.26);
-    --mark-review: rgba(255, 69, 58, 0.24);
-    --mark-superseded: rgba(142, 142, 147, 0.22);
+    --mark-confirmed: rgba(48, 209, 88, 0.19);
+    --mark-confirmed-line: rgba(110, 231, 135, 0.45);
+    --mark-unclear: rgba(255, 159, 10, 0.21);
+    --mark-unclear-line: rgba(255, 192, 97, 0.45);
+    --mark-review: rgba(255, 69, 58, 0.2);
+    --mark-review-line: rgba(255, 133, 144, 0.45);
+    --mark-superseded: rgba(142, 142, 147, 0.2);
     --mark-active-ring: #2997ff;
 
-    --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+    --card-shadow: none;
   }
 }
 
@@ -152,20 +161,6 @@
 
 * {
   box-sizing: border-box;
-}
-
-select {
-  -webkit-appearance: none;
-  -moz-appearance: none;
-  appearance: none;
-  background-image: none;
-  padding-top: 0;
-  padding-bottom: 0;
-  vertical-align: middle;
-}
-
-select::-ms-expand {
-  display: none;
 }
 
 html {
@@ -182,7 +177,15 @@ body {
   letter-spacing: -0.011em;
 }
 
-/* Liquid Glass surface — ONLY for navbars & floating toolbars */
+/* Full-width frosted Liquid Glass top navigation bar (Apple iCloud / macOS style) */
+.glass-bar {
+  background-color: var(--glass);
+  backdrop-filter: blur(20px) saturate(150%);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
+  border-bottom: 1px solid var(--glass-border);
+}
+
+/* Floating Liquid Glass surface — menus, popovers & toolbars only */
 .glass {
   background-color: var(--glass);
   backdrop-filter: blur(24px) saturate(160%);
@@ -191,7 +194,7 @@ body {
   box-shadow: var(--glass-shadow);
 }
 
-/* High-opacity frosted sheet surface — prevents underlying page text bleed-through */
+/* High-opacity frosted sheet surface — prevents underlying text bleed-through */
 .sheet-surface {
   background-color: var(--sheet-surface);
   backdrop-filter: blur(28px) saturate(160%);
@@ -200,17 +203,7 @@ body {
   box-shadow: var(--glass-shadow);
 }
 
-/* Soft backdrop fade behind sticky navbar pill so scrolled content doesn't peek harshly */
-.nav-backdrop-fade {
-  background: linear-gradient(
-    to bottom,
-    color-mix(in srgb, var(--bg) 92%, transparent) 0%,
-    color-mix(in srgb, var(--bg) 72%, transparent) 68%,
-    transparent 100%
-  );
-}
-
-/* Solid opaque card surface for primary content */
+/* Solid opaque card surface for primary content — calm, flat, crisp hairline */
 .surface-card {
   background-color: var(--surface);
   border: 1px solid var(--separator);
@@ -220,7 +213,7 @@ body {
 /* Subtle Apple spring-like transition */
 .transition-hig {
   transition-property: color, background-color, border-color, opacity, transform, box-shadow;
-  transition-duration: 200ms;
+  transition-duration: 180ms;
   transition-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
 }
 
@@ -229,7 +222,7 @@ body {
     box-shadow: 0 0 0 0 var(--mark-active-ring);
   }
   50% {
-    box-shadow: 0 0 0 4px color-mix(in srgb, var(--mark-active-ring) 35%, transparent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--mark-active-ring) 32%, transparent);
   }
   100% {
     box-shadow: 0 0 0 2px var(--mark-active-ring);
@@ -238,7 +231,7 @@ body {
 
 .quote-active {
   box-shadow: 0 0 0 2px var(--mark-active-ring);
-  animation: quote-pulse 650ms cubic-bezier(0.32, 0.72, 0, 1);
+  animation: quote-pulse 600ms cubic-bezier(0.32, 0.72, 0, 1);
 }
 
 .skip-link {
@@ -251,13 +244,13 @@ body {
 .skip-link:focus {
   position: fixed;
   left: 16px;
-  top: 74px;
+  top: 60px;
   padding: 10px 16px;
   border-radius: 12px;
   background: var(--accent);
   color: #ffffff;
   font-weight: 600;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16);
 }
 
 @media (prefers-reduced-motion: reduce) {
