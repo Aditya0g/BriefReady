@@ -9,26 +9,25 @@ export async function GET(request: NextRequest) {
   }
   const token = getRequestToken(request) ?? undefined;
   try {
-    if (tokenUser.isGuest) {
-      return NextResponse.json({ session: { ...tokenUser, token } });
+    if (!tokenUser.isGuest) {
+      const record = dbGetUserById(tokenUser.id);
+      if (record) {
+        return NextResponse.json({
+          session: {
+            id: record.id,
+            email: record.email,
+            name: record.name,
+            role: record.role,
+            isGuest: false,
+            signedInAt: tokenUser.signedInAt,
+            token,
+          },
+        });
+      }
     }
-    const record = dbGetUserById(tokenUser.id);
-    if (!record) {
-      return NextResponse.json({ session: null });
-    }
-    return NextResponse.json({
-      session: {
-        id: record.id,
-        email: record.email,
-        name: record.name,
-        role: record.role,
-        isGuest: false,
-        signedInAt: tokenUser.signedInAt,
-        token,
-      },
-    });
   } catch (err) {
-    console.error("GET /api/auth/me error:", err);
-    return NextResponse.json({ session: null });
+    console.error("GET /api/auth/me lookup warning:", err);
   }
+  // Always trust a validly signed HMAC session token even on cold serverless instances
+  return NextResponse.json({ session: { ...tokenUser, token } });
 }

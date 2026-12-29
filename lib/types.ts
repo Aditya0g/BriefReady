@@ -844,6 +844,7 @@ export const SignUpRequestSchema = z.object({
 export const SignInRequestSchema = z.object({
   email: z.string().trim().email("Enter a valid email address."),
   password: z.string().min(6, "Password must be at least 6 characters."),
+  accountCert: z.string().max(4000).optional(),
 });
 
 export const GuestAuthRequestSchema = z.object({

@@ -5,7 +5,11 @@ import crypto from "node:crypto";
 import { createSeedBriefs } from "./seed";
 import { SEED_ORDERS, SEED_SERVICES, SEED_THREADS } from "./marketplaceSeed";
 import { ASSETS } from "./assets";
-import { hashPasswordServer, verifyPasswordServer } from "./auth";
+import {
+  hashPasswordServer,
+  verifyPasswordServer,
+  type AccountCertificatePayload,
+} from "./auth";
 import {
   buildMilestonesFromBrief,
   countBlockingOpen,
@@ -93,18 +97,32 @@ function resolveDbPath(): string | null {
     return globalForDb.__briefReadyDbPathV3;
   }
 
-  const dataDir =
-    process.env.BRIEFREADY_DATA_DIR?.trim() ||
-    path.join(os.tmpdir(), "briefready-data");
-  const candidate = path.join(dataDir, "db-v3.json");
-  try {
-    fs.mkdirSync(path.dirname(candidate), { recursive: true });
-    fs.accessSync(path.dirname(candidate), fs.constants.W_OK);
-    globalForDb.__briefReadyDbPathV3 = candidate;
-    return candidate;
-  } catch {
-    return null;
+  const candidates: string[] = [];
+  if (process.env.BRIEFREADY_DATA_DIR?.trim()) {
+    candidates.push(path.join(process.env.BRIEFREADY_DATA_DIR.trim(), "db-v3.json"));
   }
+  try {
+    const home = os.homedir();
+    if (home && home !== "/") {
+      candidates.push(path.join(home, ".briefready-data", "db-v3.json"));
+    }
+  } catch {
+    // ignore homedir lookup errors
+  }
+  candidates.push(path.join(os.tmpdir(), "briefready-data", "db-v3.json"));
+
+  for (const candidate of candidates) {
+    try {
+      const dir = path.dirname(candidate);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.accessSync(dir, fs.constants.W_OK);
+      globalForDb.__briefReadyDbPathV3 = candidate;
+      return candidate;
+    } catch {
+      // Try next writable directory (e.g. /tmp on read-only serverless FS)
+    }
+  }
+  return null;
 }
 
 function readDb(): DatabaseState {
@@ -217,7 +235,7 @@ export function dbRegisterUser(input: {
   password: string;
   role: UserRole;
 }):
-  | { ok: true; session: UserSession }
+  | { ok: true; session: UserSession; userRecord: ServerUserRecord }
   | { ok: false; status: number; error: string } {
   const db = readDb();
   const email = input.email.trim().toLowerCase();
@@ -243,6 +261,7 @@ export function dbRegisterUser(input: {
 
   return {
     ok: true,
+    userRecord: record,
     session: {
       id: record.id,
       email: record.email,
@@ -254,18 +273,61 @@ export function dbRegisterUser(input: {
   };
 }
 
+export function dbRestoreUserFromCertificate(
+  cert: AccountCertificatePayload
+): ServerUserRecord {
+  const db = readDb();
+  const email = cert.email.trim().toLowerCase();
+  const existing = db.users.find((u) => u.email === email || u.id === cert.id);
+  if (existing) return existing;
+
+  const record: ServerUserRecord = {
+    id: cert.id,
+    email,
+    name: cert.name,
+    role: cert.role,
+    salt: cert.salt,
+    passwordHash: cert.passwordHash,
+    createdAt: cert.createdAt,
+  };
+  db.users.push(record);
+  writeDb(db);
+  return record;
+}
+
 export function dbAuthenticateUser(
   emailInput: string,
   password: string
-): { ok: true; session: UserSession } | { ok: false; error: string } {
+):
+  | { ok: true; session: UserSession; userRecord: ServerUserRecord }
+  | {
+      ok: false;
+      code: "USER_NOT_FOUND" | "WRONG_PASSWORD";
+      status: number;
+      error: string;
+    } {
   const db = readDb();
   const email = emailInput.trim().toLowerCase();
   const found = db.users.find((u) => u.email === email);
-  if (!found || !verifyPasswordServer(password, found.salt, found.passwordHash)) {
-    return { ok: false, error: "Incorrect email or password." };
+  if (!found) {
+    return {
+      ok: false,
+      code: "USER_NOT_FOUND",
+      status: 404,
+      error: "No account found for this email. Create an account to get started.",
+    };
+  }
+  if (!verifyPasswordServer(password, found.salt, found.passwordHash)) {
+    return {
+      ok: false,
+      code: "WRONG_PASSWORD",
+      status: 401,
+      error: "Incorrect password. Check caps lock and try again.",
+    };
   }
   return {
     ok: true,
+    userRecord: found,
     session: {
       id: found.id,
       email: found.email,

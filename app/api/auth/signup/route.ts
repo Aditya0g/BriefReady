@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { SignUpRequestSchema } from "@/lib/types";
-import { attachSessionCookie, signSessionToken } from "@/lib/auth";
+import {
+  attachSessionCookie,
+  signAccountCertificate,
+  signSessionToken,
+} from "@/lib/auth";
 import { dbRegisterUser } from "@/lib/serverDb";
 
 export async function POST(request: NextRequest) {
@@ -26,8 +30,12 @@ export async function POST(request: NextRequest) {
     }
 
     const token = signSessionToken(res.session);
+    const accountCert = signAccountCertificate(res.userRecord);
     const session = { ...res.session, token };
-    const response = NextResponse.json({ session, token }, { status: 201 });
+    const response = NextResponse.json(
+      { session, token, accountCert },
+      { status: 201 }
+    );
     attachSessionCookie(response, token);
     return response;
   } catch (err) {

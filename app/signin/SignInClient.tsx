@@ -1,12 +1,12 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Eye, EyeOff, FileCheck2, Loader2, ShieldAlert } from "lucide-react";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { Input } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
-import { useApp } from "@/components/AppProvider";
+import { LAST_EMAIL_KEY, useApp } from "@/components/AppProvider";
 import type { UserRole } from "@/lib/types";
 
 type AuthMode = "signin" | "signup";
@@ -31,23 +31,51 @@ export default function SignInClient() {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
+  const redirectedRef = useRef(false);
+
+  // Pre-fill last used email cleanly after mount (no hydration mismatch)
   useEffect(() => {
-    if (authReady && session) {
+    try {
+      const last = window.localStorage.getItem(LAST_EMAIL_KEY);
+      if (last) {
+        const frame = window.requestAnimationFrame(() => {
+          setEmail((prev) => prev || last);
+        });
+        return () => window.cancelAnimationFrame(frame);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // Single-fire redirect when session becomes active (prevents double navigation)
+  useEffect(() => {
+    if (authReady && session && !redirectedRef.current) {
+      redirectedRef.current = true;
       router.replace(destination);
     }
   }, [authReady, session, router, destination]);
 
-  const switchMode = (next: AuthMode) => {
+  const navigateOnce = () => {
+    if (redirectedRef.current) return;
+    redirectedRef.current = true;
+    router.replace(destination);
+  };
+
+  const switchMode = (next: AuthMode, keepPassword = false) => {
     setMode(next);
-    setPassword("");
+    if (!keepPassword) setPassword("");
     setError(null);
+    setErrorCode(null);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setErrorCode(null);
 
     if (mode === "signup" && name.trim().length === 0) {
       setError("Enter your name.");
@@ -71,6 +99,11 @@ export default function SignInClient() {
 
       if (!result.ok) {
         setError(result.error);
+        setErrorCode(
+          "code" in result && typeof result.code === "string"
+            ? result.code
+            : null
+        );
         return;
       }
 
@@ -78,7 +111,7 @@ export default function SignInClient() {
         mode === "signin" ? `Welcome back, ${result.session.name}` : "Account created",
         "success"
       );
-      router.push(destination);
+      navigateOnce();
     } finally {
       setSubmitting(false);
     }
@@ -89,7 +122,7 @@ export default function SignInClient() {
     try {
       await continueAsGuest(guestRole);
       showToast(`Guest · ${guestRole === "giver" ? "Giver" : "Doer"}`, "info");
-      router.push(destination);
+      navigateOnce();
     } finally {
       setSubmitting(false);
     }
@@ -169,13 +202,21 @@ export default function SignInClient() {
           </div>
 
           {error && (
-            <p
-              role="alert"
-              className="text-[13px] text-[var(--status-review-fg)] flex items-start gap-1.5 px-1"
-            >
-              <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-              <span>{error}</span>
-            </p>
+            <div role="alert" className="space-y-1.5 px-1">
+              <p className="text-[13px] text-[var(--status-review-fg)] flex items-start gap-1.5">
+                <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>{error}</span>
+              </p>
+              {errorCode === "USER_NOT_FOUND" && (
+                <button
+                  type="button"
+                  onClick={() => switchMode("signup", true)}
+                  className="text-[12.5px] font-semibold text-[var(--accent)] hover:underline cursor-pointer pl-5.5"
+                >
+                  Create this account →
+                </button>
+              )}
+            </div>
           )}
 
           <Button
