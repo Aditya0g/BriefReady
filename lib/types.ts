@@ -679,10 +679,23 @@ export const UpdateOrderRequestSchema = z.object({
   deliveryAttachments: z.array(ChatAttachmentSchema).max(10).optional(),
 });
 
+export const ThreadSnapshotSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().trim().max(120).optional(),
+  avatar: z.string().optional(),
+  clientName: z.string().trim().max(120).optional(),
+  clientAvatar: z.string().optional(),
+  statusText: z.string().max(160).optional(),
+  isSpecialist: z.boolean().optional(),
+  orderId: z.string().optional(),
+  serviceId: z.string().optional(),
+  briefId: z.string().optional(),
+});
+
 export const CreateThreadRequestSchema = z.object({
-  sellerName: z.string().trim().min(1),
+  sellerName: z.string().trim().max(120).optional(),
   sellerAvatar: z.string().optional(),
-  clientName: z.string().trim().min(1).max(120).optional(),
+  clientName: z.string().trim().max(120).optional(),
   serviceId: z.string().optional(),
   briefId: z.string().optional(),
   isSpecialist: z.boolean().optional(),
@@ -691,9 +704,10 @@ export const CreateThreadRequestSchema = z.object({
 });
 
 export const AppendMessageRequestSchema = z.object({
+  clientMessageId: z.string().min(1).max(120).optional(),
   text: z.string().max(4000).optional(),
   senderRole: UserRoleSchema.optional(),
-  senderName: z.string().trim().min(1).max(120).optional(),
+  senderName: z.string().trim().max(120).optional(),
   attachment: ChatAttachmentSchema.optional(),
   offer: z
     .object({
@@ -727,12 +741,19 @@ export const AppendMessageRequestSchema = z.object({
       questions: z.array(z.string().max(120)).max(20),
     })
     .optional(),
+  threadSnapshot: ThreadSnapshotSchema.optional(),
 });
 
 export const AcceptOfferRequestSchema = z.object({
   messageId: z.string().min(1),
   action: z.enum(["accept", "decline"]).optional(),
   responderRole: UserRoleSchema.optional(),
+  threadSnapshot: ThreadSnapshotSchema.optional(),
+});
+
+export const ReplyThreadRequestSchema = z.object({
+  senderRole: UserRoleSchema.optional(),
+  threadSnapshot: ThreadSnapshotSchema.optional(),
 });
 
 export const ShareCreateRequestSchema = z.object({

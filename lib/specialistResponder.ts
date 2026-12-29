@@ -6,6 +6,7 @@ import {
   type ConversationThread,
   type MarketplaceOrder,
   type ServiceItem,
+  type UserRole,
 } from "./types";
 
 export interface SpecialistReply {
@@ -24,6 +25,52 @@ const TIMELINE_PATTERN =
 const REVISION_PATTERN = /\b(revision|revisions|changes|edits|tweak|feedback)\b/i;
 const TECH_PATTERN =
   /\b(figma|stripe|next\.?js|react|tailwind|razorpay|code|repo|token|handoff|prototype|dark)\b/i;
+const QUESTION_PATTERN = /\?|\b(clarify|confirm|which|what|should|need|login|payments|scope)\b/i;
+
+function buildClientFallbackReply(input: {
+  thread: ConversationThread;
+  lastMessage: ChatMessage;
+  linkedBrief?: Brief | null;
+  linkedOrder?: MarketplaceOrder | null;
+}): SpecialistReply {
+  const { lastMessage, linkedBrief, linkedOrder } = input;
+  const text = lastMessage.text || "";
+
+  if (lastMessage.offer) {
+    return {
+      text: `Received your proposal ($${lastMessage.offer.price}, ${lastMessage.offer.deliveryDays} days) — reviewing the deliverables now.`,
+    };
+  }
+
+  if (lastMessage.delivery) {
+    return {
+      text: `Got the delivery for ${lastMessage.delivery.orderCode} — testing the preview now and will approve shortly.`,
+    };
+  }
+
+  if (lastMessage.questionsCard || QUESTION_PATTERN.test(text)) {
+    const scopeTitle = linkedBrief?.title ?? linkedOrder?.title ?? "v1";
+    return {
+      text: `Thanks for flagging those for ${scopeTitle} — let's keep v1 focused on the core flow, target a 2–3 week launch, and confirm any extras in Phase 2.`,
+    };
+  }
+
+  if (lastMessage.attachment) {
+    return {
+      text: `Received "${lastMessage.attachment.name}" (${lastMessage.attachment.size}) — opening it now, thanks!`,
+    };
+  }
+
+  if (lastMessage.linkedBrief) {
+    return {
+      text: `Looks good on "${lastMessage.linkedBrief.title}" — let me know when you're ready to start or need any open questions answered.`,
+    };
+  }
+
+  return {
+    text: `Got your message — aligned on next steps for ${linkedBrief?.title ?? linkedOrder?.title ?? "the project"}. Let me know if anything needs sign-off.`,
+  };
+}
 
 function buildFallbackReply(input: {
   thread: ConversationThread;
@@ -31,7 +78,12 @@ function buildFallbackReply(input: {
   service?: ServiceItem | null;
   linkedBrief?: Brief | null;
   linkedOrder?: MarketplaceOrder | null;
+  responderRole?: UserRole;
 }): SpecialistReply {
+  if (input.responderRole === "giver") {
+    return buildClientFallbackReply(input);
+  }
+
   const { thread, lastMessage, service, linkedBrief, linkedOrder } = input;
   const text = lastMessage.text || "";
   const firstName = thread.name.split(" ")[0];
@@ -129,11 +181,21 @@ export async function generateSpecialistReply(input: {
   service?: ServiceItem | null;
   linkedBrief?: Brief | null;
   linkedOrder?: MarketplaceOrder | null;
+  responderRole?: UserRole;
   apiKey?: string;
 }): Promise<SpecialistReply> {
-  const { thread, lastMessage, service, linkedBrief, linkedOrder, apiKey } = input;
+  const {
+    thread,
+    lastMessage,
+    service,
+    linkedBrief,
+    linkedOrder,
+    responderRole = "doer",
+    apiKey,
+  } = input;
+
   if (!apiKey?.trim()) {
-    return buildFallbackReply(input);
+    return buildFallbackReply({ ...input, responderRole });
   }
 
   try {
@@ -159,11 +221,16 @@ export async function generateSpecialistReply(input: {
       ? `Service: ${service.title}. Standard: $${service.tiers.standard.price}, ${service.tiers.standard.deliveryDays}d, ${service.tiers.standard.revisions}. Tags: ${service.tags.join(", ")}.`
       : "";
 
+    const systemInstruction =
+      responderRole === "giver"
+        ? `You are ${thread.clientName || "Claire"}, a clear, responsive client replying to your designer/developer inside BriefReady chat. Keep replies to 1-2 short sentences. Never invent extra budget numbers or new scope. Do not send custom offers.`
+        : `You are ${thread.name}, a concise, pragmatic vetted specialist replying inside BriefReady chat. Keep replies to 1-2 short sentences, never invent requirements not stated in context. Only include an "offer" object if the client explicitly asks for a quote, price, proposal, or custom offer.`;
+
     const resp = await ai.models.generateContent({
       model: "gemini-2.5-flash",
       contents: `Recent chat:\n${recentHistory}\n\nLatest message:\n${lastMessage.text}\n${lastMessage.attachment ? `Attachment: ${lastMessage.attachment.name} (${lastMessage.attachment.size})` : ""}\n\nContext:\n${serviceSummary}\n${briefSummary}\n${orderSummary}`,
       config: {
-        systemInstruction: `You are ${thread.name}, a concise, pragmatic vetted specialist replying inside BriefReady chat. Keep replies to 1-2 short sentences, never invent requirements not stated in context. Only include an "offer" object if the client explicitly asks for a quote, price, proposal, or custom offer.`,
+        systemInstruction,
         temperature: 0.3,
         responseMimeType: "application/json",
         responseSchema: {
@@ -195,6 +262,7 @@ export async function generateSpecialistReply(input: {
         return {
           text: parsed.text.trim(),
           offer:
+            responderRole === "doer" &&
             parsed.offer &&
             parsed.offer.title &&
             Number.isFinite(parsed.offer.price) &&
@@ -215,5 +283,5 @@ export async function generateSpecialistReply(input: {
     // Graceful offline fallback
   }
 
-  return buildFallbackReply(input);
+  return buildFallbackReply({ ...input, responderRole });
 }

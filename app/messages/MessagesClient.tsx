@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import {
   ArrowLeft,
+  ArrowLeftRight,
   CheckCircle2,
   FileText,
   Handshake,
@@ -38,10 +39,13 @@ function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+const AUTO_REPLY_KEY = "briefready.autoreply.v1";
+
 export default function MessagesClient() {
   const searchParams = useSearchParams();
   const {
     role,
+    setRole,
     threads,
     orders,
     briefs,
@@ -55,6 +59,32 @@ export default function MessagesClient() {
     updateOrderStatus,
     showToast,
   } = useApp();
+
+  const [autoReply, setAutoReply] = useState(true);
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(AUTO_REPLY_KEY);
+      if (saved === "0") {
+        const frame = window.requestAnimationFrame(() => setAutoReply(false));
+        return () => window.cancelAnimationFrame(frame);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const toggleAutoReply = () => {
+    setAutoReply((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(AUTO_REPLY_KEY, next ? "1" : "0");
+      } catch {
+        // ignore
+      }
+      showToast(next ? "Auto-Reply On" : "Auto-Reply Off", "info");
+      return next;
+    });
+  };
 
   const queryThreadId = searchParams.get("thread");
   const [activeId, setActiveId] = useState<string>(
@@ -184,14 +214,15 @@ export default function MessagesClient() {
   const isUnreadForRole = (t: ConversationThread) =>
     t.unread && (!t.unreadBy || t.unreadBy === role || t.unreadBy === "both");
 
-  const scheduleSpecialistReply = (thread: ConversationThread) => {
-    if (role !== "giver" || thread.isSpecialist === false) return;
+  const scheduleAutoReply = (thread: ConversationThread) => {
+    if (!autoReply) return;
+    const senderRole = role;
     setTypingThreadId(thread.id);
     window.setTimeout(() => {
-      void triggerSpecialistReply(thread.id).finally(() => {
+      void triggerSpecialistReply(thread.id, senderRole).finally(() => {
         setTypingThreadId((cur) => (cur === thread.id ? null : cur));
       });
-    }, 750);
+    }, 650);
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -233,7 +264,7 @@ export default function MessagesClient() {
         senderRole: role,
       });
       if (updated) {
-        scheduleSpecialistReply(updated);
+        scheduleAutoReply(updated);
       }
     } finally {
       setSending(false);
@@ -254,7 +285,7 @@ export default function MessagesClient() {
     setBriefPickerOpen(false);
     showToast("Brief attached", "success");
     if (updated) {
-      scheduleSpecialistReply(updated);
+      scheduleAutoReply(updated);
     }
   };
 
@@ -333,9 +364,19 @@ export default function MessagesClient() {
           <h1 className="text-[28px] font-semibold tracking-[-0.025em] text-[var(--label)]">
             Messages
           </h1>
-          <span className="px-2.5 py-0.5 rounded-full bg-[var(--surface)] border border-[var(--separator)] text-[12px] font-medium text-[var(--label-2)]">
-            {role === "giver" ? "Task Giver" : "Task Doer"}
-          </span>
+          <button
+            type="button"
+            onClick={() => {
+              const next = role === "giver" ? "doer" : "giver";
+              setRole(next);
+              showToast(`Viewing as ${next === "giver" ? "Task Giver" : "Task Doer"}`, "info");
+            }}
+            title="Switch role perspective"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--surface)] border border-[var(--separator)] text-[12px] font-medium text-[var(--label-2)] hover:text-[var(--label)] hover:border-[var(--separator-strong)] transition-hig cursor-pointer"
+          >
+            <ArrowLeftRight className="w-3 h-3 text-[var(--accent)]" aria-hidden="true" />
+            <span>{role === "giver" ? "Task Giver" : "Task Doer"}</span>
+          </button>
         </div>
 
         <div className="flex items-center gap-2">
@@ -473,6 +514,17 @@ export default function MessagesClient() {
                     {activeDisplay.subtitle}
                   </p>
                 </div>
+                <button
+                  type="button"
+                  onClick={toggleAutoReply}
+                  className={`px-2.5 py-1 rounded-full text-[11.5px] font-medium border transition-hig cursor-pointer shrink-0 ${
+                    autoReply
+                      ? "bg-[var(--accent-soft)] text-[var(--accent)] border-[var(--accent)]/25"
+                      : "bg-[var(--surface)] text-[var(--label-3)] border-[var(--separator)]"
+                  }`}
+                >
+                  Auto-Reply: {autoReply ? "On" : "Off"}
+                </button>
               </div>
 
               <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3 bg-[var(--surface-2)]/40">
@@ -779,7 +831,7 @@ export default function MessagesClient() {
                   </div>
                 )}
 
-                <div ref={messagesEndRef} />
+                <div ref={messagesEndRef} className="h-3 shrink-0" />
               </div>
 
               {/* Composer */}

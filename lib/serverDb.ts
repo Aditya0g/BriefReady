@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { createSeedBriefs } from "./seed";
@@ -30,8 +31,23 @@ interface DatabaseState {
   shares: Record<string, SharePayload>;
 }
 
-const DATA_DIR = path.join(process.cwd(), ".data");
-const DB_PATH = path.join(DATA_DIR, "db.json");
+export interface ThreadSnapshotInput {
+  id: string;
+  name?: string;
+  avatar?: string;
+  clientName?: string;
+  clientAvatar?: string;
+  statusText?: string;
+  isSpecialist?: boolean;
+  orderId?: string;
+  serviceId?: string;
+  briefId?: string;
+}
+
+const globalForDb = globalThis as unknown as {
+  __briefReadyDbV2?: DatabaseState;
+  __briefReadyDbPath?: string;
+};
 
 function createInitialDb(): DatabaseState {
   return {
@@ -44,46 +60,91 @@ function createInitialDb(): DatabaseState {
   };
 }
 
-function readDb(): DatabaseState {
-  try {
-    if (!fs.existsSync(DB_PATH)) {
-      const initial = createInitialDb();
-      writeDb(initial);
-      return initial;
-    }
-    const raw = fs.readFileSync(DB_PATH, "utf-8");
-    const parsed = JSON.parse(raw) as Partial<DatabaseState>;
-    // Auto-upgrade older v1 snapshots so seeded briefs start clean & role metadata exists
-    if (
-      !parsed ||
-      typeof parsed !== "object" ||
-      parsed.version !== 2 ||
-      !Array.isArray(parsed.briefs)
-    ) {
-      const initial = createInitialDb();
-      writeDb(initial);
-      return initial;
-    }
-    return {
-      version: 2,
-      briefs: parsed.briefs,
-      services: Array.isArray(parsed.services) ? parsed.services : SEED_SERVICES,
-      orders: Array.isArray(parsed.orders) ? parsed.orders : SEED_ORDERS,
-      threads: Array.isArray(parsed.threads) ? parsed.threads : SEED_THREADS,
-      shares: parsed.shares && typeof parsed.shares === "object" ? parsed.shares : {},
-    };
-  } catch {
-    const initial = createInitialDb();
-    writeDb(initial);
-    return initial;
+function resolveWritableDbPath(): string | null {
+  if (globalForDb.__briefReadyDbPath) {
+    return globalForDb.__briefReadyDbPath;
   }
+
+  const candidates = [
+    path.join(process.cwd(), ".data", "db.json"),
+    path.join(os.tmpdir(), "briefready-db-v2.json"),
+  ];
+
+  for (const candidate of candidates) {
+    try {
+      const dir = path.dirname(candidate);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.accessSync(dir, fs.constants.W_OK);
+      globalForDb.__briefReadyDbPath = candidate;
+      return candidate;
+    } catch {
+      // Try next writable location (e.g. /tmp on read-only serverless FS)
+    }
+  }
+  return null;
+}
+
+function readDb(): DatabaseState {
+  const dbPath = resolveWritableDbPath();
+
+  if (dbPath) {
+    try {
+      if (fs.existsSync(/*turbopackIgnore: true*/ dbPath)) {
+        const raw = fs.readFileSync(/*turbopackIgnore: true*/ dbPath, "utf-8");
+        const parsed = JSON.parse(raw) as Partial<DatabaseState>;
+        if (
+          parsed &&
+          typeof parsed === "object" &&
+          parsed.version === 2 &&
+          Array.isArray(parsed.briefs)
+        ) {
+          const state: DatabaseState = {
+            version: 2,
+            briefs: parsed.briefs,
+            services: Array.isArray(parsed.services)
+              ? parsed.services
+              : SEED_SERVICES,
+            orders: Array.isArray(parsed.orders) ? parsed.orders : SEED_ORDERS,
+            threads: Array.isArray(parsed.threads)
+              ? parsed.threads
+              : SEED_THREADS,
+            shares:
+              parsed.shares && typeof parsed.shares === "object"
+                ? parsed.shares
+                : {},
+          };
+          globalForDb.__briefReadyDbV2 = state;
+          return state;
+        }
+      }
+    } catch {
+      // Fall back to in-memory cache or initial seed below
+    }
+  }
+
+  if (globalForDb.__briefReadyDbV2) {
+    return globalForDb.__briefReadyDbV2;
+  }
+
+  const initial = createInitialDb();
+  globalForDb.__briefReadyDbV2 = initial;
+  writeDb(initial);
+  return initial;
 }
 
 function writeDb(state: DatabaseState): void {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  const tmpPath = `${DB_PATH}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(state, null, 2), "utf-8");
-  fs.renameSync(tmpPath, DB_PATH);
+  globalForDb.__briefReadyDbV2 = state;
+  const dbPath = resolveWritableDbPath();
+  if (!dbPath) return;
+
+  try {
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    const tmpPath = `${dbPath}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(state, null, 2), "utf-8");
+    fs.renameSync(tmpPath, dbPath);
+  } catch {
+    // Keep live state in globalThis.__briefReadyDbV2 if filesystem is read-only
+  }
 }
 
 function formatNowTime(): string {
@@ -150,7 +211,7 @@ function findOrCreateThread(
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "-")
       .slice(0, 28)}-${Date.now().toString(36).slice(-4)}`,
-    name: opts.sellerName,
+    name: opts.sellerName || "Assigned Doer",
     avatar: opts.sellerAvatar || matchedService?.sellerAvatar || ASSETS.avatarLiam,
     clientName: opts.clientName || "Client",
     clientAvatar: opts.clientAvatar || ASSETS.avatarClient,
@@ -165,6 +226,36 @@ function findOrCreateThread(
     orderId: opts.orderId,
     serviceId: matchedService?.id ?? opts.serviceId,
     briefId: opts.briefId,
+    messages: [],
+  };
+
+  db.threads.unshift(created);
+  return created;
+}
+
+function ensureThreadExists(
+  db: DatabaseState,
+  threadId: string,
+  snapshot?: ThreadSnapshotInput
+): ConversationThread {
+  const existing = db.threads.find((t) => t.id === threadId);
+  if (existing) return existing;
+
+  const created: ConversationThread = {
+    id: threadId,
+    name: snapshot?.name?.trim() || "Assigned Doer",
+    avatar: snapshot?.avatar || ASSETS.avatarMaya,
+    clientName: snapshot?.clientName?.trim() || "Client",
+    clientAvatar: snapshot?.clientAvatar || ASSETS.avatarClient,
+    statusText: snapshot?.statusText || "Online",
+    lastTimestamp: "Just now",
+    preview: "New conversation",
+    unread: false,
+    unreadBy: null,
+    isSpecialist: snapshot?.isSpecialist ?? true,
+    orderId: snapshot?.orderId,
+    serviceId: snapshot?.serviceId,
+    briefId: snapshot?.briefId,
     messages: [],
   };
 
@@ -730,13 +821,19 @@ export function dbListThreads(): ConversationThread[] {
   return db.threads;
 }
 
-export function dbGetThread(id: string): ConversationThread | null {
+export function dbGetThread(
+  id: string,
+  snapshot?: ThreadSnapshotInput
+): ConversationThread | null {
   const db = readDb();
-  return db.threads.find((t) => t.id === id) ?? null;
+  const existing = db.threads.find((t) => t.id === id);
+  if (existing) return existing;
+  if (snapshot) return ensureThreadExists(db, id, snapshot);
+  return null;
 }
 
 export function dbEnsureThreadForSeller(input: {
-  sellerName: string;
+  sellerName?: string;
   sellerAvatar?: string;
   clientName?: string;
   serviceId?: string;
@@ -749,7 +846,7 @@ export function dbEnsureThreadForSeller(input: {
   const thread = findOrCreateThread(db, {
     briefId: input.briefId,
     serviceId: input.serviceId,
-    sellerName: input.sellerName,
+    sellerName: input.sellerName?.trim() || "Assigned Doer",
     sellerAvatar: input.sellerAvatar,
     clientName: input.clientName,
     isSpecialist: input.isSpecialist,
@@ -786,6 +883,7 @@ export function dbEnsureThreadForSeller(input: {
 export function dbAppendMessage(
   threadId: string,
   input: {
+    clientMessageId?: string;
     text?: string;
     senderRole?: UserRole;
     senderName?: string;
@@ -794,11 +892,19 @@ export function dbAppendMessage(
     linkedBrief?: ChatLinkedBrief;
     delivery?: ChatDeliveryCard;
     questionsCard?: ChatQuestionsCard;
+    threadSnapshot?: ThreadSnapshotInput;
   }
 ): ConversationThread | null {
   const db = readDb();
-  const thread = db.threads.find((t) => t.id === threadId);
-  if (!thread) return null;
+  const thread = ensureThreadExists(db, threadId, input.threadSnapshot);
+
+  // Deduplicate retries / optimistic IDs
+  if (
+    input.clientMessageId &&
+    thread.messages.some((m) => m.id === input.clientMessageId)
+  ) {
+    return thread;
+  }
 
   const senderRole: UserRole = input.senderRole ?? "giver";
   const text =
@@ -827,11 +933,13 @@ export function dbAppendMessage(
   }
 
   const message = {
-    id: `m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+    id:
+      input.clientMessageId ||
+      `m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
     sender: (senderRole === "giver" ? "me" : "them") as "me" | "them",
     senderRole,
     senderName:
-      input.senderName ||
+      input.senderName?.trim() ||
       (senderRole === "giver" ? thread.clientName || "Client" : thread.name),
     text,
     time: formatNowTime(),
@@ -870,45 +978,59 @@ export function dbAppendMessage(
   return thread;
 }
 
+export function dbAppendCounterpartyReply(
+  threadId: string,
+  reply: {
+    text: string;
+    offer?: { title: string; price: number; deliveryDays: number };
+  },
+  responderRole: UserRole = "doer",
+  snapshot?: ThreadSnapshotInput
+): ConversationThread {
+  const db = readDb();
+  const thread = ensureThreadExists(db, threadId, snapshot);
+
+  const isDoer = responderRole === "doer";
+  thread.messages.push({
+    id: `m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+    sender: isDoer ? "them" : "me",
+    senderRole: responderRole,
+    senderName: isDoer ? thread.name : thread.clientName || "Claire",
+    text: reply.text,
+    time: formatNowTime(),
+    offer:
+      isDoer && reply.offer
+        ? {
+            id: `offer-${Date.now().toString(36)}`,
+            title: reply.offer.title,
+            price: reply.offer.price,
+            deliveryDays: reply.offer.deliveryDays,
+            status: "pending",
+            accepted: false,
+            briefId: thread.briefId,
+          }
+        : undefined,
+  });
+  thread.lastTimestamp = "Just now";
+  thread.preview =
+    isDoer && reply.offer
+      ? `Offer: $${reply.offer.price} · ${reply.text.slice(0, 38)}`
+      : reply.text.slice(0, 64);
+  thread.unread = false;
+  thread.unreadBy = null;
+
+  writeDb(db);
+  return thread;
+}
+
 export function dbAppendSpecialistReply(
   threadId: string,
   reply: {
     text: string;
     offer?: { title: string; price: number; deliveryDays: number };
   }
-): ConversationThread | null {
-  const db = readDb();
-  const thread = db.threads.find((t) => t.id === threadId);
-  if (!thread) return null;
-
-  thread.messages.push({
-    id: `m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
-    sender: "them",
-    senderRole: "doer",
-    senderName: thread.name,
-    text: reply.text,
-    time: formatNowTime(),
-    offer: reply.offer
-      ? {
-          id: `offer-${Date.now().toString(36)}`,
-          title: reply.offer.title,
-          price: reply.offer.price,
-          deliveryDays: reply.offer.deliveryDays,
-          status: "pending",
-          accepted: false,
-          briefId: thread.briefId,
-        }
-      : undefined,
-  });
-  thread.lastTimestamp = "Just now";
-  thread.preview = reply.offer
-    ? `Offer: $${reply.offer.price} · ${reply.text.slice(0, 38)}`
-    : reply.text.slice(0, 64);
-  thread.unread = false;
-  thread.unreadBy = null;
-
-  writeDb(db);
-  return thread;
+): ConversationThread {
+  return dbAppendCounterpartyReply(threadId, reply, "doer");
 }
 
 export function dbMarkThreadRead(
@@ -918,7 +1040,12 @@ export function dbMarkThreadRead(
   const db = readDb();
   const thread = db.threads.find((t) => t.id === threadId);
   if (!thread) return null;
-  if (!readerRole || !thread.unreadBy || thread.unreadBy === readerRole || thread.unreadBy === "both") {
+  if (
+    !readerRole ||
+    !thread.unreadBy ||
+    thread.unreadBy === readerRole ||
+    thread.unreadBy === "both"
+  ) {
     thread.unread = false;
     thread.unreadBy = null;
     writeDb(db);
@@ -930,11 +1057,11 @@ export function dbRespondToOffer(
   threadId: string,
   messageId: string,
   action: "accept" | "decline" = "accept",
-  responderRole: UserRole = "giver"
+  responderRole: UserRole = "giver",
+  snapshot?: ThreadSnapshotInput
 ): { thread: ConversationThread; order?: MarketplaceOrder; brief?: Brief } | null {
   const db = readDb();
-  const thread = db.threads.find((t) => t.id === threadId);
-  if (!thread) return null;
+  const thread = ensureThreadExists(db, threadId, snapshot);
 
   const msg = thread.messages.find((m) => m.id === messageId);
   if (!msg || !msg.offer) return null;
