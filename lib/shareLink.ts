@@ -5,7 +5,7 @@ import {
   type SharePayload,
 } from "./types";
 import { verifyQuotes } from "./quoteVerifier";
-import { runMeaningCheck } from "./meaningCheck";
+import { runMeaningCheck, reconcileConflicts } from "./meaningCheck";
 
 const MAX_RECOMMENDED_BYTES = 16000;
 
@@ -46,6 +46,17 @@ function sanitizeBriefForShare(brief: Brief): Brief {
       ? { ...brief.supersededQuotes }
       : undefined,
     shareHistory: brief.shareHistory ? [...brief.shareHistory] : undefined,
+    linkedOrderId: brief.linkedOrderId,
+    linkedThreadId: brief.linkedThreadId,
+    clientName: brief.clientName,
+    doerName: brief.doerName,
+    isPublished: brief.isPublished,
+    proposal: brief.proposal
+      ? {
+          ...brief.proposal,
+          milestones: brief.proposal.milestones.map((ms) => ({ ...ms })),
+        }
+      : undefined,
     createdAt: brief.createdAt,
     updatedAt: brief.updatedAt,
   };
@@ -169,10 +180,18 @@ export async function decodeShareHash(
     for (const item of meaningChecked.items) checkedById.set(item.id, item);
     for (const item of replyItems) checkedById.set(item.id, item);
 
+    const mergedItems = brief.items.map((item) => checkedById.get(item.id) ?? item);
+    const reconciledConflicts = reconcileConflicts(
+      mergedItems,
+      brief.sourceMessage,
+      brief.replies.map((r) => r.text).join("\n"),
+      meaningChecked.conflicts
+    );
+
     const safeBrief: Brief = {
       ...brief,
-      items: brief.items.map((item) => checkedById.get(item.id) ?? item),
-      conflicts: meaningChecked.conflicts,
+      items: mergedItems,
+      conflicts: reconciledConflicts,
     };
 
     return {

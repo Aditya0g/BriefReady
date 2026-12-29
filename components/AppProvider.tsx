@@ -18,6 +18,7 @@ import {
   loadSettings,
   restoreDeletedBrief,
   saveBrief as saveLocalBrief,
+  saveBriefs as saveLocalBriefs,
   saveSession,
   saveSettings,
   updateUserRole,
@@ -107,11 +108,20 @@ interface AppContextValue {
     title: string;
     price: number;
     deliveryDays: number;
+    proposalNote?: string;
+    sellerName?: string;
+    clientName?: string;
     milestones?: OrderMilestone[];
+    briefOverride?: Brief;
   }) => Promise<{
     order: MarketplaceOrder;
     thread?: ConversationThread;
     brief?: Brief;
+  } | null>;
+  acceptBriefProposal: (brief: Brief) => Promise<{
+    order: MarketplaceOrder;
+    thread: ConversationThread;
+    brief: Brief;
   } | null>;
   updateOrderStatus: (
     orderId: string,
@@ -132,7 +142,13 @@ interface AppContextValue {
       senderRole?: UserRole;
       senderName?: string;
       attachment?: ChatAttachment;
-      offer?: { title: string; price: number; deliveryDays: number; briefId?: string };
+      offer?: {
+        title: string;
+        price: number;
+        deliveryDays: number;
+        note?: string;
+        briefId?: string;
+      };
       linkedBrief?: ChatLinkedBrief;
       delivery?: ChatDeliveryCard;
       questionsCard?: ChatQuestionsCard;
@@ -163,7 +179,8 @@ interface AppContextValue {
   }) => Promise<ConversationThread | null>;
   openBriefChat: (
     brief: Brief,
-    initialMessage?: string
+    initialMessage?: string,
+    peerNameOverride?: string
   ) => Promise<ConversationThread | null>;
   resetEverything: () => Promise<void>;
 }
@@ -281,6 +298,112 @@ function mergeThreadLists(
   return Array.from(new Set(order)).map((id) => byId.get(id)!);
 }
 
+/**
+ * Non-destructively merges local briefs with server briefs, keeping whichever
+ * copy has the newer updatedAt while preserving linked IDs, names, and proposals.
+ * Returns any non-seed local briefs missing on the server so cold serverless
+ * instances get hydrated automatically.
+ */
+function mergeBriefLists(
+  current: Brief[],
+  incoming: Brief[],
+  deletedIds: Set<string>
+): { merged: Brief[]; missingOnServer: Brief[] } {
+  const byId = new Map<string, Brief>();
+  const serverIds = new Set<string>();
+  const missingOnServer: Brief[] = [];
+
+  for (const s of incoming) {
+    if (deletedIds.has(s.id)) continue;
+    serverIds.add(s.id);
+    byId.set(s.id, s);
+  }
+
+  for (const local of current) {
+    if (deletedIds.has(local.id)) continue;
+    const server = byId.get(local.id);
+    if (!server) {
+      byId.set(local.id, local);
+      if (!local.id.startsWith("seed-")) {
+        missingOnServer.push(local);
+      }
+      continue;
+    }
+
+    const localNewer = (local.updatedAt || "") > (server.updatedAt || "");
+    const primary = localNewer ? local : server;
+    const secondary = localNewer ? server : local;
+
+    const mergedProposal =
+      primary.proposal && secondary.proposal
+        ? primary.proposal.status !== "pending" &&
+          secondary.proposal.status === "pending"
+          ? primary.proposal
+          : secondary.proposal.status !== "pending" &&
+              primary.proposal.status === "pending"
+            ? secondary.proposal
+            : primary.proposal
+        : primary.proposal ?? secondary.proposal;
+
+    byId.set(local.id, {
+      ...primary,
+      linkedOrderId: primary.linkedOrderId ?? secondary.linkedOrderId,
+      linkedThreadId: primary.linkedThreadId ?? secondary.linkedThreadId,
+      clientName: primary.clientName ?? secondary.clientName,
+      doerName: primary.doerName ?? secondary.doerName,
+      isPublished: primary.isPublished ?? secondary.isPublished,
+      proposal: mergedProposal,
+    });
+  }
+
+  const merged = Array.from(byId.values()).sort((a, b) =>
+    (b.updatedAt || "").localeCompare(a.updatedAt || "")
+  );
+
+  // Only push back truly newer local edits if missing on server
+  return {
+    merged,
+    missingOnServer: missingOnServer.filter((b) => !serverIds.has(b.id)),
+  };
+}
+
+const ORDER_STATUS_RANK: Record<MarketplaceOrder["status"], number> = {
+  draft: 0,
+  proposed: 1,
+  active: 2,
+  review: 3,
+  completed: 4,
+};
+
+function mergeOrderLists(
+  current: MarketplaceOrder[],
+  incoming: MarketplaceOrder[]
+): MarketplaceOrder[] {
+  const byId = new Map<string, MarketplaceOrder>();
+  const order: string[] = [];
+
+  for (const o of incoming) {
+    byId.set(o.id, o);
+    order.push(o.id);
+  }
+
+  for (const local of current) {
+    const server = byId.get(local.id);
+    if (!server) {
+      byId.set(local.id, local);
+      order.unshift(local.id);
+      continue;
+    }
+    const localAhead =
+      ORDER_STATUS_RANK[local.status] > ORDER_STATUS_RANK[server.status];
+    if (localAhead) {
+      byId.set(local.id, local);
+    }
+  }
+
+  return Array.from(new Set(order)).map((id) => byId.get(id)!);
+}
+
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [session, setSessionState] = useState<UserSession | null>(null);
   const [authReady, setAuthReady] = useState(false);
@@ -299,7 +422,32 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     threadsRef.current = threads;
   }, [threads]);
 
+  const briefsRef = useRef<Brief[]>([]);
+  useEffect(() => {
+    briefsRef.current = briefs;
+  }, [briefs]);
+
+  const ordersRef = useRef<MarketplaceOrder[]>(SEED_ORDERS);
+  useEffect(() => {
+    ordersRef.current = orders;
+  }, [orders]);
+
+  const deletedBriefIdsRef = useRef<Set<string>>(new Set());
+  const syncedMissingRef = useRef<Set<string>>(new Set());
+
   const role: UserRole = session?.role ?? "doer";
+
+  const persistBriefs = useCallback(
+    (updater: (prev: Brief[]) => Brief[]) => {
+      setBriefs((prev) => {
+        const next = updater(prev);
+        briefsRef.current = next;
+        saveLocalBriefs(next);
+        return next;
+      });
+    },
+    []
+  );
 
   const persistThreads = useCallback(
     (updater: (prev: ConversationThread[]) => ConversationThread[]) => {
@@ -317,11 +465,33 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     (updater: (prev: MarketplaceOrder[]) => MarketplaceOrder[]) => {
       setOrders((prev) => {
         const next = updater(prev);
+        ordersRef.current = next;
         writeLocalJson(ORDERS_KEY, next);
         return next;
       });
     },
     []
+  );
+
+  const applyServerBriefs = useCallback(
+    (incoming: Brief[]) => {
+      const missing: Brief[] = [];
+      persistBriefs((prev) => {
+        const result = mergeBriefLists(prev, incoming, deletedBriefIdsRef.current);
+        missing.push(...result.missingOnServer);
+        return result.merged;
+      });
+      for (const b of missing) {
+        if (syncedMissingRef.current.has(`${b.id}:${b.updatedAt}`)) continue;
+        syncedMissingRef.current.add(`${b.id}:${b.updatedAt}`);
+        void fetch(`/api/briefs/${encodeURIComponent(b.id)}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(b),
+        }).catch(() => {});
+      }
+    },
+    [persistBriefs]
   );
 
   const refreshData = useCallback(async () => {
@@ -334,7 +504,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       ]);
       if (bRes.ok) {
         const data = (await bRes.json()) as { briefs?: Brief[] };
-        if (Array.isArray(data.briefs)) setBriefs(data.briefs);
+        if (Array.isArray(data.briefs)) applyServerBriefs(data.briefs);
       }
       if (sRes.ok) {
         const data = (await sRes.json()) as { services?: ServiceItem[] };
@@ -343,7 +513,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (oRes.ok) {
         const data = (await oRes.json()) as { orders?: MarketplaceOrder[] };
         if (Array.isArray(data.orders)) {
-          persistOrders(() => data.orders!);
+          persistOrders((prev) => mergeOrderLists(prev, data.orders!));
         }
       }
       if (tRes.ok) {
@@ -355,7 +525,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // Fallback already populated from localStorage & seeds
     }
-  }, [persistOrders, persistThreads]);
+  }, [applyServerBriefs, persistOrders, persistThreads]);
 
   const refreshLive = useCallback(async () => {
     try {
@@ -366,12 +536,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       ]);
       if (bRes.ok) {
         const data = (await bRes.json()) as { briefs?: Brief[] };
-        if (Array.isArray(data.briefs)) setBriefs(data.briefs);
+        if (Array.isArray(data.briefs)) applyServerBriefs(data.briefs);
       }
       if (oRes.ok) {
         const data = (await oRes.json()) as { orders?: MarketplaceOrder[] };
         if (Array.isArray(data.orders)) {
-          persistOrders(() => data.orders!);
+          persistOrders((prev) => mergeOrderLists(prev, data.orders!));
         }
       }
       if (tRes.ok) {
@@ -383,7 +553,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // Ignore transient poll errors
     }
-  }, [persistOrders, persistThreads]);
+  }, [applyServerBriefs, persistOrders, persistThreads]);
 
   useEffect(() => {
     const initialSession = loadSession();
@@ -499,36 +669,45 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
 
   const syncBrief = useCallback((brief: Brief) => {
-    saveLocalBrief(brief);
+    deletedBriefIdsRef.current.delete(brief.id);
+    const saved = saveLocalBrief(brief);
     setBriefs((prev) => {
-      const idx = prev.findIndex((b) => b.id === brief.id);
-      if (idx >= 0) {
-        const next = [...prev];
-        next[idx] = brief;
-        return next;
-      }
-      return [brief, ...prev];
+      const idx = prev.findIndex((b) => b.id === saved.id);
+      const next =
+        idx >= 0
+          ? prev.map((b, i) => (i === idx ? saved : b))
+          : [saved, ...prev];
+      briefsRef.current = next;
+      return next;
     });
-    void fetch(`/api/briefs/${encodeURIComponent(brief.id)}`, {
+    void fetch(`/api/briefs/${encodeURIComponent(saved.id)}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(brief),
+      body: JSON.stringify(saved),
     }).catch(() => {});
   }, []);
 
   const removeBrief = useCallback((id: string) => {
+    deletedBriefIdsRef.current.add(id);
     deleteLocalBrief(id);
-    setBriefs((prev) => prev.filter((b) => b.id !== id));
+    setBriefs((prev) => {
+      const next = prev.filter((b) => b.id !== id);
+      briefsRef.current = next;
+      return next;
+    });
     void fetch(`/api/briefs/${encodeURIComponent(id)}`, {
       method: "DELETE",
     }).catch(() => {});
   }, []);
 
   const restoreBrief = useCallback((brief: Brief) => {
+    deletedBriefIdsRef.current.delete(brief.id);
     restoreDeletedBrief(brief);
     setBriefs((prev) => {
       if (prev.some((b) => b.id === brief.id)) return prev;
-      return [brief, ...prev];
+      const next = [brief, ...prev];
+      briefsRef.current = next;
+      return next;
     });
     void fetch("/api/briefs", {
       method: "POST",
@@ -612,12 +791,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       title: string;
       price: number;
       deliveryDays: number;
+      proposalNote?: string;
+      sellerName?: string;
+      clientName?: string;
       milestones?: OrderMilestone[];
+      briefOverride?: Brief;
     }): Promise<{
       order: MarketplaceOrder;
       thread?: ConversationThread;
       brief?: Brief;
     } | null> => {
+      const currentBrief =
+        input.briefOverride ??
+        briefsRef.current.find((b) => b.id === input.briefId);
+      const sellerName =
+        input.sellerName?.trim() ||
+        (session?.isGuest ? "Assigned Doer" : session?.name || "Assigned Doer");
+      const clientName =
+        input.clientName?.trim() || currentBrief?.clientName || "Client";
+
       try {
         const res = await fetch("/api/orders", {
           method: "POST",
@@ -628,27 +820,170 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             title: input.title,
             price: input.price,
             deliveryDays: input.deliveryDays,
+            proposalNote: input.proposalNote,
             milestones: input.milestones,
-            sellerName: session?.isGuest
-              ? "Assigned Doer"
-              : session?.name || "Assigned Doer",
+            sellerName,
+            clientName,
+            briefSnapshot: currentBrief,
           }),
         });
-        if (!res.ok) return null;
-        const data = (await res.json()) as {
-          order: MarketplaceOrder;
-          thread?: ConversationThread;
-          brief?: Brief;
-        };
-        persistOrders((prev) => [data.order, ...prev]);
-        if (data.thread) mergeThread(data.thread);
-        if (data.brief) mergeBrief(data.brief);
-        return data;
+        if (res.ok) {
+          const data = (await res.json()) as {
+            order: MarketplaceOrder;
+            thread?: ConversationThread;
+            brief?: Brief;
+          };
+          persistOrders((prev) => mergeOrderLists(prev, [data.order]));
+          if (data.thread) mergeThread(data.thread);
+          if (data.brief) mergeBrief(data.brief);
+          return data;
+        }
       } catch {
-        return null;
+        // Fallback locally below so Start Project / Send Proposal never fails
       }
+
+      const suffix = Math.floor(4100 + Math.random() * 890);
+      const orderId = `ord-${Date.now().toString(36)}-${suffix}`;
+      const isProposal = input.mode === "send_proposal";
+      const dueDate = new Date(
+        Date.now() + input.deliveryDays * 24 * 60 * 60 * 1000
+      ).toLocaleDateString([], { month: "short", day: "numeric" });
+      const milestones = input.milestones ?? [];
+      const order: MarketplaceOrder = {
+        id: orderId,
+        code: `#BR-${suffix}`,
+        serviceId: services[0]?.id ?? "nextjs-stripe-saas",
+        title: input.title,
+        sellerName,
+        sellerAvatar: ASSETS.avatarLiam,
+        clientName,
+        clientAvatar: ASSETS.avatarClient,
+        image: services[0]?.image ?? ASSETS.serviceWebdev,
+        tierLabel: isProposal ? "Proposal" : "Direct Brief",
+        status: isProposal ? "proposed" : "active",
+        statusLabel: isProposal ? "Proposal Sent" : "In Progress",
+        dueLabel: `Due ${dueDate}`,
+        price: Math.round(input.price),
+        revisionsLeft: "3 of 3",
+        briefId: input.briefId,
+        briefTitle: currentBrief?.title ?? input.title,
+        milestones,
+        deliveries: [],
+        createdAt: new Date().toISOString(),
+      };
+
+      const existingThread = threadsRef.current.find(
+        (t) => t.briefId === input.briefId
+      );
+      const threadId =
+        existingThread?.id ??
+        `thread-${input.briefId
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .slice(0, 28)}-${Date.now().toString(36).slice(-4)}`;
+      const noteText = input.proposalNote?.trim();
+      const msgText = isProposal
+        ? `Sent proposal for "${order.title}" ($${order.price}, ${input.deliveryDays} days).${noteText ? `\n\n${noteText}` : ""}`
+        : `Started working on "${order.title}" (${order.code}).`;
+      const newMsg: ChatMessage = {
+        id: `m-${Date.now().toString(36)}`,
+        sender: "them",
+        senderRole: "doer",
+        senderName: sellerName,
+        text: msgText,
+        time: formatNowTime(),
+        offer: isProposal
+          ? {
+              id: `offer-${Date.now().toString(36)}`,
+              title: order.title,
+              price: order.price,
+              deliveryDays: input.deliveryDays,
+              note: noteText || undefined,
+              status: "pending",
+              accepted: false,
+              orderId: order.id,
+              briefId: input.briefId,
+            }
+          : undefined,
+        linkedBrief: currentBrief
+          ? {
+              id: currentBrief.id,
+              title: currentBrief.title,
+              openCount: currentBrief.items.filter(
+                (i) => i.blocking && i.status !== "confirmed" && !i.outOfScope
+              ).length,
+            }
+          : undefined,
+      };
+      const thread: ConversationThread = existingThread
+        ? {
+            ...existingThread,
+            orderId: order.id,
+            clientName,
+            name: sellerName,
+            messages: [...existingThread.messages, newMsg],
+            preview: isProposal
+              ? `Proposal: $${order.price} · ${input.deliveryDays}d`
+              : msgText.slice(0, 64),
+            lastTimestamp: "Just now",
+            unread: true,
+            unreadBy: "giver",
+          }
+        : {
+            id: threadId,
+            name: sellerName,
+            avatar: ASSETS.avatarLiam,
+            clientName,
+            clientAvatar: ASSETS.avatarClient,
+            statusText: "Brief project thread",
+            lastTimestamp: "Just now",
+            preview: isProposal
+              ? `Proposal: $${order.price} · ${input.deliveryDays}d`
+              : msgText.slice(0, 64),
+            unread: true,
+            unreadBy: "giver",
+            isSpecialist: false,
+            orderId: order.id,
+            briefId: input.briefId,
+            messages: [newMsg],
+          };
+
+      let updatedBrief: Brief | undefined;
+      if (currentBrief) {
+        updatedBrief = {
+          ...currentBrief,
+          linkedOrderId: order.id,
+          linkedThreadId: thread.id,
+          doerName: sellerName,
+          clientName,
+          proposal: isProposal
+            ? {
+                id: `prop-${order.id}`,
+                orderId: order.id,
+                code: order.code,
+                title: order.title,
+                price: order.price,
+                deliveryDays: input.deliveryDays,
+                note: noteText || undefined,
+                doerName: sellerName,
+                clientName,
+                milestones,
+                status: "pending",
+                createdAt: order.createdAt || new Date().toISOString(),
+              }
+            : currentBrief.proposal
+              ? { ...currentBrief.proposal, orderId: order.id, status: "accepted" }
+              : undefined,
+          updatedAt: new Date().toISOString(),
+        };
+        syncBrief(updatedBrief);
+      }
+
+      persistOrders((prev) => mergeOrderLists(prev, [order]));
+      mergeThread(thread);
+      return { order, thread, brief: updatedBrief };
     },
-    [session, persistOrders, mergeThread, mergeBrief]
+    [session, services, persistOrders, mergeThread, mergeBrief, syncBrief]
   );
 
   const updateOrderStatus = useCallback(
@@ -689,6 +1024,143 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [persistOrders, persistThreads]
   );
 
+  const acceptBriefProposal = useCallback(
+    async (
+      brief: Brief
+    ): Promise<{
+      order: MarketplaceOrder;
+      thread: ConversationThread;
+      brief: Brief;
+    } | null> => {
+      const proposal = brief.proposal;
+      if (!proposal) return null;
+
+      const clientName =
+        brief.clientName ||
+        proposal.clientName ||
+        (session && !session.isGuest && session.name !== proposal.doerName
+          ? session.name
+          : "Client");
+      const acceptedBrief: Brief = {
+        ...brief,
+        clientName,
+        doerName: proposal.doerName,
+        proposal: { ...proposal, status: "accepted", clientName },
+        updatedAt: new Date().toISOString(),
+      };
+
+      const existingOrder = proposal.orderId
+        ? ordersRef.current.find((o) => o.id === proposal.orderId)
+        : ordersRef.current.find((o) => o.briefId === brief.id);
+
+      if (existingOrder) {
+        const updatedOrder =
+          existingOrder.status === "proposed"
+            ? (await updateOrderStatus(existingOrder.id, "accept_proposal")) ?? {
+                ...existingOrder,
+                status: "active" as const,
+                statusLabel: "In Progress",
+              }
+            : existingOrder;
+        persistOrders((prev) => mergeOrderLists(prev, [updatedOrder]));
+        const thread =
+          threadsRef.current.find(
+            (t) => t.orderId === updatedOrder.id || t.briefId === brief.id
+          ) ??
+          ({
+            id:
+              brief.linkedThreadId ??
+              `thread-${brief.id.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 28)}-${Date.now().toString(36).slice(-4)}`,
+            name: proposal.doerName,
+            avatar: ASSETS.avatarLiam,
+            clientName,
+            clientAvatar: ASSETS.avatarClient,
+            statusText: "Brief project thread",
+            lastTimestamp: "Just now",
+            preview: `Accepted proposal · ${updatedOrder.code}`,
+            unread: false,
+            unreadBy: null,
+            isSpecialist: false,
+            orderId: updatedOrder.id,
+            briefId: brief.id,
+            messages: [
+              {
+                id: `m-${Date.now().toString(36)}-acc`,
+                sender: "me",
+                senderRole: "giver",
+                senderName: clientName,
+                text: `Accepted proposal for "${proposal.title}" ($${proposal.price}, ${proposal.deliveryDays} days). Ready to start.`,
+                time: formatNowTime(),
+              },
+            ],
+          } satisfies ConversationThread);
+        mergeThread(thread);
+        const finalBrief: Brief = {
+          ...acceptedBrief,
+          linkedOrderId: updatedOrder.id,
+          linkedThreadId: thread.id,
+        };
+        syncBrief(finalBrief);
+        return { order: updatedOrder, thread, brief: finalBrief };
+      }
+
+      const started = await startProjectFromBrief({
+        mode: "start_now",
+        briefId: brief.id,
+        title: proposal.title,
+        price: proposal.price,
+        deliveryDays: proposal.deliveryDays,
+        sellerName: proposal.doerName,
+        clientName,
+        milestones: proposal.milestones,
+        briefOverride: acceptedBrief,
+      });
+      if (!started) return null;
+
+      const ensuredThread =
+        started.thread ??
+        ({
+          id: `thread-${brief.id.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 28)}-${Date.now().toString(36).slice(-4)}`,
+          name: proposal.doerName,
+          avatar: ASSETS.avatarLiam,
+          clientName,
+          clientAvatar: ASSETS.avatarClient,
+          statusText: "Brief project thread",
+          lastTimestamp: "Just now",
+          preview: `Accepted proposal · ${started.order.code}`,
+          unread: false,
+          unreadBy: null,
+          isSpecialist: false,
+          orderId: started.order.id,
+          briefId: brief.id,
+          messages: [],
+        } satisfies ConversationThread);
+
+      const finalBrief: Brief = {
+        ...(started.brief ?? acceptedBrief),
+        linkedOrderId: started.order.id,
+        linkedThreadId: ensuredThread.id,
+        proposal: {
+          ...proposal,
+          orderId: started.order.id,
+          status: "accepted",
+          clientName,
+        },
+        updatedAt: new Date().toISOString(),
+      };
+      syncBrief(finalBrief);
+      return { order: started.order, thread: ensuredThread, brief: finalBrief };
+    },
+    [
+      session,
+      persistOrders,
+      mergeThread,
+      startProjectFromBrief,
+      syncBrief,
+      updateOrderStatus,
+    ]
+  );
+
   const sendThreadMessage = useCallback(
     async (
       threadId: string,
@@ -697,7 +1169,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         senderRole?: UserRole;
         senderName?: string;
         attachment?: ChatAttachment;
-        offer?: { title: string; price: number; deliveryDays: number; briefId?: string };
+        offer?: {
+          title: string;
+          price: number;
+          deliveryDays: number;
+          note?: string;
+          briefId?: string;
+        };
         linkedBrief?: ChatLinkedBrief;
         delivery?: ChatDeliveryCard;
         questionsCard?: ChatQuestionsCard;
@@ -1056,27 +1534,43 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const openBriefChat = useCallback(
     async (
       brief: Brief,
-      initialMessage?: string
+      initialMessage?: string,
+      peerNameOverride?: string
     ): Promise<ConversationThread | null> => {
-      return openSellerChat({
-        sellerName:
-          role === "doer"
-            ? session?.isGuest
-              ? "Assigned Doer"
-              : session?.name || "Assigned Doer"
-            : brief.doerName || "Assigned Doer",
-        clientName:
-          role === "giver"
-            ? session?.isGuest
-              ? "Client"
-              : session?.name || "Client"
-            : brief.clientName || "Client",
+      const resolvedSeller =
+        (role === "giver" ? peerNameOverride?.trim() : undefined) ||
+        brief.doerName ||
+        brief.proposal?.doerName ||
+        (role === "doer" && session && !session.isGuest
+          ? session.name
+          : "Task Doer");
+      const resolvedClient =
+        (role === "doer" ? peerNameOverride?.trim() : undefined) ||
+        brief.clientName ||
+        brief.proposal?.clientName ||
+        (role === "giver" && session && !session.isGuest
+          ? session.name
+          : `Client (${brief.title.slice(0, 24)})`);
+
+      const thread = await openSellerChat({
+        sellerName: resolvedSeller,
+        clientName: resolvedClient,
         briefId: brief.id,
         isSpecialist: false,
         initialMessage,
       });
+      if (thread && brief.linkedThreadId !== thread.id) {
+        syncBrief({
+          ...brief,
+          clientName: brief.clientName || (role === "giver" ? resolvedClient : undefined),
+          doerName: brief.doerName || (role === "doer" ? resolvedSeller : undefined),
+          linkedThreadId: thread.id,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+      return thread;
     },
-    [openSellerChat, role, session]
+    [openSellerChat, role, session, syncBrief]
   );
 
   const resetEverything = useCallback(async () => {
@@ -1155,6 +1649,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       toggleBookmark,
       placeOrder,
       startProjectFromBrief,
+      acceptBriefProposal,
       updateOrderStatus,
       sendThreadMessage,
       markThreadRead,
@@ -1191,6 +1686,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       toggleBookmark,
       placeOrder,
       startProjectFromBrief,
+      acceptBriefProposal,
       updateOrderStatus,
       sendThreadMessage,
       markThreadRead,

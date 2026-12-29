@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { AlertTriangle, Check, Copy, Link2, Loader2 } from "lucide-react";
+import { AlertTriangle, Check, Copy, Link2, Loader2, MessageCircle } from "lucide-react";
 import { Sheet } from "@/components/ui/Sheet";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
@@ -13,7 +13,28 @@ const KIND_COPY: Record<ShareKind, { title: string; cta: string }> = {
   request: { title: "Share Request", cta: "Copy Link" },
   questions: { title: "Share Questions", cta: "Copy Link" },
   answers: { title: "Share Answers", cta: "Copy Link" },
+  proposal: { title: "Share Proposal with Client", cta: "Copy Proposal Link" },
 };
+
+function buildProposalMessage(brief: Brief, url: string): string {
+  const p = brief.proposal;
+  if (!p) return `Project brief link for "${brief.title}": ${url}`;
+  const lines = [
+    `Proposal from ${p.doerName} — ${p.title}`,
+    `Price: $${p.price} · Timeline: ${p.deliveryDays} days`,
+  ];
+  if (p.note?.trim()) {
+    lines.push("", p.note.trim());
+  }
+  if (p.milestones.length > 0) {
+    lines.push("", "Deliverables:");
+    for (const ms of p.milestones.slice(0, 6)) {
+      lines.push(`- ${ms.title}`);
+    }
+  }
+  lines.push("", `Review & accept: ${url}`);
+  return lines.join("\n");
+}
 
 export function ShareSheet({
   open,
@@ -34,6 +55,7 @@ export function ShareSheet({
   const [tooLarge, setTooLarge] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [copiedMsg, setCopiedMsg] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -42,6 +64,7 @@ export function ShareSheet({
     const frame = window.requestAnimationFrame(() => {
       setGenerating(true);
       setCopied(false);
+      setCopiedMsg(false);
       setError(null);
       setShortUrl("");
       setHashUrl("");
@@ -107,9 +130,37 @@ export function ShareSheet({
     }
   };
 
+  const handleCopyMessage = async () => {
+    if (!activeUrl) return;
+    try {
+      await navigator.clipboard.writeText(buildProposalMessage(brief, activeUrl));
+      setCopiedMsg(true);
+      onLinkCopied?.();
+    } catch {
+      setError("Clipboard blocked. Copy the message manually.");
+    }
+  };
+
   return (
     <Sheet open={open} onClose={onClose} title={copy.title}>
       <div className="space-y-4">
+        {kind === "proposal" && brief.proposal && (
+          <div className="rounded-[14px] px-4 py-3 bg-[var(--surface-2)] border border-[var(--separator)] space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[14px] font-semibold text-[var(--label)] truncate">
+                {brief.proposal.title}
+              </p>
+              <span className="text-[14px] font-semibold text-[var(--accent)] tabular-nums shrink-0">
+                ${brief.proposal.price}
+              </span>
+            </div>
+            <p className="text-[12.5px] text-[var(--label-2)]">
+              From {brief.proposal.doerName} · {brief.proposal.deliveryDays} days ·{" "}
+              {brief.proposal.milestones.length} deliverables
+            </p>
+          </div>
+        )}
+
         {generating ? (
           <div className="py-6 flex items-center justify-center gap-2 text-[14px] text-[var(--label-2)]">
             <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
@@ -166,10 +217,25 @@ export function ShareSheet({
               </span>
             </div>
 
-            <div className="flex items-center justify-end gap-2 pt-1">
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
               <Button variant="secondary" onClick={onClose}>
                 Done
               </Button>
+              {kind === "proposal" && (
+                <Button variant="secondary" onClick={handleCopyMessage}>
+                  {copiedMsg ? (
+                    <>
+                      <Check className="w-4 h-4" aria-hidden="true" />
+                      Message Copied
+                    </>
+                  ) : (
+                    <>
+                      <MessageCircle className="w-4 h-4" aria-hidden="true" />
+                      Copy Message + Link
+                    </>
+                  )}
+                </Button>
+              )}
               <Button variant="primary" onClick={handleCopy}>
                 {copied ? (
                   <>

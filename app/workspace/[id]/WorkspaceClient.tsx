@@ -17,6 +17,7 @@ import {
   Mail,
   MessageCircle,
   MessageSquare,
+  Pencil,
   Reply,
   Send,
   Trash2,
@@ -48,6 +49,7 @@ import {
   type Brief,
   type Category,
   type ItemStatus,
+  type ShareKind,
 } from "@/lib/types";
 
 type MobileTab = "brief" | "source";
@@ -58,6 +60,7 @@ function WorkspaceInner() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const {
+    session,
     role,
     setRole,
     settings,
@@ -67,6 +70,7 @@ function WorkspaceInner() {
     threads,
     syncBrief,
     startProjectFromBrief,
+    acceptBriefProposal,
     updateOrderStatus,
     openBriefChat,
     sendThreadMessage,
@@ -94,6 +98,7 @@ function WorkspaceInner() {
 
   const [previewFormat, setPreviewFormat] = useState<ExportFormat | null>(null);
   const [shareOpen, setShareOpen] = useState(false);
+  const [shareKindOverride, setShareKindOverride] = useState<ShareKind | null>(null);
   const [matchOpen, setMatchOpen] = useState(false);
   const [startOpen, setStartOpen] = useState(false);
   const [submitOpen, setSubmitOpen] = useState(false);
@@ -419,10 +424,15 @@ function WorkspaceInner() {
       brief.conflicts
     );
     const nextOpen = countBlockingOpen(nextItems);
+    const resolvedClient =
+      brief.clientName ||
+      (session && !session.isGuest ? session.name : undefined);
     persist({
       ...brief,
       items: nextItems,
       conflicts: nextConflicts,
+      clientName: resolvedClient,
+      isPublished: true,
       handoffStage: nextOpen === 0 ? "aligned" : "answers_sent",
     });
 
@@ -583,15 +593,26 @@ function WorkspaceInner() {
   };
 
   const handleShareCopied = () => {
-    const nextStage = isGiver ? "answers_sent" : "questions_sent";
+    const activeKind = shareKindOverride ?? (isGiver ? "answers" : "questions");
+    const nextStage =
+      activeKind === "proposal"
+        ? brief.handoffStage ?? "aligned"
+        : isGiver
+          ? "answers_sent"
+          : "questions_sent";
     persist({
       ...brief,
-      handoffStage: openCount === 0 ? "aligned" : nextStage,
+      handoffStage:
+        activeKind === "proposal"
+          ? nextStage
+          : openCount === 0
+            ? "aligned"
+            : nextStage,
       shareHistory: [
         ...(brief.shareHistory ?? []),
         {
           id: `share-${Date.now().toString(36)}`,
-          direction: isGiver ? "answers" : "questions",
+          direction: activeKind,
           at: new Date().toISOString(),
         },
       ],
@@ -637,9 +658,14 @@ function WorkspaceInner() {
               <button
                 type="button"
                 onClick={() => setEditingTitle(true)}
-                className="text-left hover:text-[var(--accent)] transition-hig cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                title="Rename brief"
+                className="group inline-flex items-center gap-2 text-left hover:text-[var(--accent)] transition-hig cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
               >
-                {brief.title}
+                <span>{brief.title}</span>
+                <Pencil
+                  className="w-4 h-4 text-[var(--label-3)] group-hover:text-[var(--accent)] shrink-0 transition-hig"
+                  aria-hidden="true"
+                />
               </button>
             </h1>
           )}
@@ -659,6 +685,14 @@ function WorkspaceInner() {
             </Select>
             <span className="hidden sm:inline text-[var(--label-3)]" aria-hidden="true">·</span>
             <ProgressIndicator openCount={openCount} />
+            {brief.clientName && (
+              <>
+                <span className="hidden sm:inline text-[var(--label-3)]" aria-hidden="true">·</span>
+                <span className="text-[var(--label-2)]">
+                  Client: <strong className="font-medium text-[var(--label)]">{brief.clientName}</strong>
+                </span>
+              </>
+            )}
             {linkedOrder && (
               <>
                 <span className="hidden sm:inline text-[var(--label-3)]" aria-hidden="true">·</span>
@@ -841,9 +875,16 @@ function WorkspaceInner() {
                 <span>Submit Delivery</span>
               </Button>
             ) : linkedOrder.status === "proposed" ? (
-              <Button size="sm" variant="primary" onClick={() => void handleOpenChat()}>
-                <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Open Proposal</span>
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={() => {
+                  setShareKindOverride("proposal");
+                  setShareOpen(true);
+                }}
+              >
+                <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Share Proposal</span>
               </Button>
             ) : linkedOrder.status === "review" ? (
               <Button size="sm" variant="primary" onClick={() => setSubmitOpen(true)}>
@@ -874,6 +915,22 @@ function WorkspaceInner() {
             >
               <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Accept Proposal (${linkedOrder.price})</span>
+            </Button>
+          ) : !linkedOrder && brief.proposal?.status === "pending" ? (
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={async () => {
+                const res = await acceptBriefProposal(brief);
+                if (res) {
+                  setBrief(res.brief);
+                  setWorkspaceTab("work");
+                  showToast("Proposal accepted", "success");
+                }
+              }}
+            >
+              <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Accept Proposal (${brief.proposal.price})</span>
             </Button>
           ) : linkedOrder?.status === "review" ? (
             <Button
@@ -942,6 +999,10 @@ function WorkspaceInner() {
           onAcceptProposal={async () => {
             const ok = await updateOrderStatus(linkedOrder.id, "accept_proposal");
             if (ok) showToast("Proposal accepted", "success");
+          }}
+          onShareProposal={() => {
+            setShareKindOverride("proposal");
+            setShareOpen(true);
           }}
           onApprove={async () => {
             const ok = await updateOrderStatus(linkedOrder.id, "approve");
@@ -1023,9 +1084,12 @@ function WorkspaceInner() {
 
       <ShareSheet
         open={shareOpen}
-        onClose={() => setShareOpen(false)}
+        onClose={() => {
+          setShareOpen(false);
+          setShareKindOverride(null);
+        }}
         brief={brief}
-        kind={isGiver ? "answers" : "questions"}
+        kind={shareKindOverride ?? (isGiver ? "answers" : "questions")}
         onLinkCopied={handleShareCopied}
       />
 
@@ -1046,15 +1110,28 @@ function WorkspaceInner() {
         open={startOpen}
         onClose={() => setStartOpen(false)}
         brief={brief}
+        defaultDoerName={session && !session.isGuest ? session.name : ""}
         onSendQuestions={handleSendQuestionsToChat}
-        onConfirm={async ({ mode, title, price, deliveryDays, milestones }) => {
+        onConfirm={async ({
+          mode,
+          title,
+          price,
+          deliveryDays,
+          proposalNote,
+          sellerName,
+          milestones,
+        }) => {
           const res = await startProjectFromBrief({
             mode,
             briefId: brief.id,
             title,
             price,
             deliveryDays,
+            proposalNote,
+            sellerName,
+            clientName: brief.clientName,
             milestones,
+            briefOverride: brief,
           });
           if (!res) {
             showToast("Could not start project", "error");
@@ -1065,10 +1142,9 @@ function WorkspaceInner() {
             setWorkspaceTab("work");
             showToast(`Started ${res.order.code}`, "success");
           } else {
-            showToast("Proposal sent to client", "success");
-            if (res.thread) {
-              router.push(`/messages?thread=${encodeURIComponent(res.thread.id)}`);
-            }
+            showToast("Proposal ready — share link or message client", "success");
+            setShareKindOverride("proposal");
+            setShareOpen(true);
           }
         }}
       />

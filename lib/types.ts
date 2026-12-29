@@ -23,7 +23,7 @@ export type QuoteSource = "original" | "reply";
 export type ValueSource = "extracted" | "reply" | "human_selected" | "human_edited";
 export type ThemeMode = "light" | "dark" | "system";
 export type AnalyzerSource = "gemini" | "demo";
-export type ShareKind = "request" | "questions" | "answers";
+export type ShareKind = "request" | "questions" | "answers" | "proposal";
 
 export interface BriefItemSnapshot {
   id: string;
@@ -71,6 +71,21 @@ export interface ShareHistoryEntry {
   at: string;
 }
 
+export interface BriefProposal {
+  id: string;
+  orderId?: string;
+  code: string;
+  title: string;
+  price: number;
+  deliveryDays: number;
+  note?: string;
+  doerName: string;
+  clientName?: string;
+  milestones: OrderMilestone[];
+  status: "pending" | "accepted" | "declined";
+  createdAt: string;
+}
+
 export interface Brief {
   id: string;
   title: string;
@@ -88,6 +103,8 @@ export interface Brief {
   linkedThreadId?: string;
   clientName?: string;
   doerName?: string;
+  isPublished?: boolean;
+  proposal?: BriefProposal;
   createdAt: string;
   updatedAt: string;
 }
@@ -230,7 +247,12 @@ export const HandoffStageSchema = z.enum([
   "answers_sent",
   "aligned",
 ]);
-export const ShareKindSchema = z.enum(["request", "questions", "answers"]);
+export const ShareKindSchema = z.enum([
+  "request",
+  "questions",
+  "answers",
+  "proposal",
+]);
 
 export const BriefItemSnapshotSchema = z.object({
   id: z.string(),
@@ -280,6 +302,28 @@ export const ShareHistoryEntrySchema = z.object({
   at: z.string(),
 });
 
+export const OrderMilestoneSchema = z.object({
+  id: z.string().min(1).max(120),
+  title: z.string().trim().min(1).max(220),
+  done: z.boolean(),
+  sourceDimension: z.string().max(80).optional(),
+});
+
+export const BriefProposalSchema = z.object({
+  id: z.string(),
+  orderId: z.string().optional(),
+  code: z.string(),
+  title: z.string(),
+  price: z.number().positive(),
+  deliveryDays: z.number().int().min(1),
+  note: z.string().max(2000).optional(),
+  doerName: z.string(),
+  clientName: z.string().optional(),
+  milestones: z.array(OrderMilestoneSchema),
+  status: z.enum(["pending", "accepted", "declined"]),
+  createdAt: z.string(),
+});
+
 export const BriefSchema = z.object({
   id: z.string(),
   title: z.string(),
@@ -297,6 +341,8 @@ export const BriefSchema = z.object({
   linkedThreadId: z.string().optional(),
   clientName: z.string().optional(),
   doerName: z.string().optional(),
+  isPublished: z.boolean().optional(),
+  proposal: BriefProposalSchema.optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -502,6 +548,7 @@ export interface ChatOffer {
   title: string;
   price: number;
   deliveryDays: number;
+  note?: string;
   status?: "pending" | "accepted" | "declined";
   accepted?: boolean;
   orderId?: string;
@@ -636,13 +683,6 @@ export const ChatAttachmentSchema = z.object({
   mimeType: z.string().max(120).optional(),
 });
 
-export const OrderMilestoneSchema = z.object({
-  id: z.string().min(1).max(120),
-  title: z.string().trim().min(1).max(220),
-  done: z.boolean(),
-  sourceDimension: z.string().max(80).optional(),
-});
-
 export const CreateOrderRequestSchema = z.object({
   mode: z.enum(["checkout", "start_now", "send_proposal"]).optional(),
   serviceId: z.string().min(1).optional(),
@@ -650,11 +690,13 @@ export const CreateOrderRequestSchema = z.object({
   title: z.string().trim().min(2).max(160),
   price: z.number().positive().max(1_000_000).optional(),
   deliveryDays: z.number().int().min(1).max(365).optional(),
+  proposalNote: z.string().max(2000).optional(),
   sellerName: z.string().trim().min(1).max(120).optional(),
   clientName: z.string().trim().min(1).max(120).optional(),
   briefId: z.string().optional(),
   briefTitle: z.string().optional(),
   briefGoals: z.string().max(4000).optional(),
+  briefSnapshot: BriefSchema.optional(),
   milestones: z.array(OrderMilestoneSchema).max(20).optional(),
   attachments: z.array(z.string().max(200)).max(20).optional(),
   asDraft: z.boolean().optional(),
@@ -714,6 +756,7 @@ export const AppendMessageRequestSchema = z.object({
       title: z.string().trim().min(2).max(140),
       price: z.number().positive().max(1_000_000),
       deliveryDays: z.number().int().min(1).max(365),
+      note: z.string().max(2000).optional(),
       briefId: z.string().optional(),
     })
     .optional(),

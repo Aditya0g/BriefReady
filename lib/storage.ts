@@ -90,6 +90,11 @@ export function saveBrief(brief: Brief): Brief {
   return updated;
 }
 
+export function saveBriefs(briefs: Brief[]): void {
+  safeWrite(KEYS.briefs, briefs);
+  if (canUseStorage()) window.localStorage.setItem(KEYS.seeded, "1");
+}
+
 export function deleteBrief(id: string): void {
   const briefs = ensureSeeded().filter((b) => b.id !== id);
   safeWrite(KEYS.briefs, briefs);
