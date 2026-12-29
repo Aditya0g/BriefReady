@@ -1,109 +1,250 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import {
+  ArrowLeft,
   CheckCircle2,
   FileText,
   Handshake,
+  HelpCircle,
+  MessageSquarePlus,
   Paperclip,
   PanelRight,
+  RotateCcw,
   Search,
   Send,
+  X,
 } from "lucide-react";
 import { useApp } from "@/components/AppProvider";
 import { Button } from "@/components/ui/Button";
-import { Input } from "@/components/ui/Input";
+import { Input, Textarea } from "@/components/ui/Input";
 import { Sheet } from "@/components/ui/Sheet";
 import { SmartImage } from "@/components/ui/SmartImage";
-import { countBlockingOpen, type Brief } from "@/lib/types";
+import { SubmitDeliverySheet } from "@/components/workspace/SubmitDeliverySheet";
+import { ASSETS } from "@/lib/assets";
+import {
+  countBlockingOpen,
+  type Brief,
+  type ChatAttachment,
+  type ConversationThread,
+  type ServiceItem,
+} from "@/lib/types";
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 export default function MessagesClient() {
   const searchParams = useSearchParams();
   const {
+    role,
     threads,
     orders,
     briefs,
+    services,
     sendThreadMessage,
     markThreadRead,
-    acceptCustomOffer,
+    respondToOffer,
+    triggerSpecialistReply,
+    openSellerChat,
+    openBriefChat,
+    updateOrderStatus,
     showToast,
   } = useApp();
 
-  const initialThreadId = searchParams.get("thread");
+  const queryThreadId = searchParams.get("thread");
   const [activeId, setActiveId] = useState<string>(
-    initialThreadId ?? threads[0]?.id ?? ""
+    queryThreadId ?? threads[0]?.id ?? ""
   );
+  const lastQueryRef = useRef<string | null>(queryThreadId);
+  const [mobileView, setMobileView] = useState<"list" | "chat">(
+    queryThreadId ? "chat" : "list"
+  );
+
   const [search, setSearch] = useState("");
   const [draft, setDraft] = useState("");
+  const [stagedAttachment, setStagedAttachment] = useState<ChatAttachment | null>(
+    null
+  );
   const [sending, setSending] = useState(false);
+  const [typingThreadId, setTypingThreadId] = useState<string | null>(null);
   const [showRail, setShowRail] = useState(true);
 
+  const [newChatOpen, setNewChatOpen] = useState(false);
   const [offerOpen, setOfferOpen] = useState(false);
   const [offerTitle, setOfferTitle] = useState("");
   const [offerPrice, setOfferPrice] = useState("450");
   const [offerDays, setOfferDays] = useState("4");
-
   const [briefPickerOpen, setBriefPickerOpen] = useState(false);
+  const [submitOpen, setSubmitOpen] = useState(false);
+  const [revModalOrderId, setRevModalOrderId] = useState<string | null>(null);
+  const [revNote, setRevNote] = useState("");
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  // Sync URL ?thread= parameter cleanly without synchronous setState in effect
+  useEffect(() => {
+    if (queryThreadId && queryThreadId !== lastQueryRef.current) {
+      lastQueryRef.current = queryThreadId;
+      const frame = window.requestAnimationFrame(() => {
+        setActiveId(queryThreadId);
+        setMobileView("chat");
+      });
+      return () => window.cancelAnimationFrame(frame);
+    }
+  }, [queryThreadId]);
 
   const activeThread = useMemo(
     () => threads.find((t) => t.id === activeId) ?? threads[0],
     [threads, activeId]
   );
 
+  // Mark active thread read for the current role
   useEffect(() => {
-    if (activeThread && activeThread.unread) {
-      void markThreadRead(activeThread.id);
+    if (!activeThread || !activeThread.unread) return;
+    if (
+      !activeThread.unreadBy ||
+      activeThread.unreadBy === role ||
+      activeThread.unreadBy === "both"
+    ) {
+      void markThreadRead(activeThread.id, role);
     }
-  }, [activeThread, markThreadRead]);
+  }, [activeThread, role, markThreadRead]);
+
+  // Auto-scroll to latest message / typing indicator
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [activeThread?.id, activeThread?.messages.length, typingThreadId]);
 
   const filteredThreads = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return threads;
     return threads.filter(
       (t) =>
-        t.name.toLowerCase().includes(q) || t.preview.toLowerCase().includes(q)
+        t.name.toLowerCase().includes(q) ||
+        (t.clientName ?? "").toLowerCase().includes(q) ||
+        t.preview.toLowerCase().includes(q)
     );
   }, [threads, search]);
 
-  const linkedOrder = useMemo(
-    () =>
-      activeThread?.orderId
+  const linkedOrder = useMemo(() => {
+    if (!activeThread) return undefined;
+    return (
+      (activeThread.orderId
         ? orders.find((o) => o.id === activeThread.orderId)
-        : undefined,
-    [orders, activeThread]
-  );
+        : undefined) ??
+      (activeThread.briefId
+        ? orders.find((o) => o.briefId === activeThread.briefId)
+        : undefined)
+    );
+  }, [orders, activeThread]);
+
+  const linkedBrief = useMemo(() => {
+    if (!activeThread) return undefined;
+    const bid = activeThread.briefId ?? linkedOrder?.briefId;
+    return bid ? briefs.find((b) => b.id === bid) : undefined;
+  }, [briefs, activeThread, linkedOrder]);
+
+  const specialists = useMemo(() => {
+    const seen = new Set<string>();
+    const list: ServiceItem[] = [];
+    for (const s of services) {
+      if (!seen.has(s.sellerName)) {
+        seen.add(s.sellerName);
+        list.push(s);
+      }
+    }
+    return list;
+  }, [services]);
+
+  const getThreadDisplay = (t: ConversationThread) => {
+    const tOrder = t.orderId ? orders.find((o) => o.id === t.orderId) : undefined;
+    const tBrief = t.briefId ? briefs.find((b) => b.id === t.briefId) : undefined;
+    if (role === "doer") {
+      const label = t.clientName || "Client";
+      const suffix = tOrder?.code || tBrief?.title;
+      return {
+        title: suffix ? `${label} · ${suffix}` : label,
+        subtitle: t.isSpecialist ? `As ${t.name}` : t.statusText,
+        avatar: t.clientAvatar || ASSETS.avatarClient,
+      };
+    }
+    return {
+      title: t.name,
+      subtitle: t.statusText,
+      avatar: t.avatar,
+    };
+  };
+
+  const isUnreadForRole = (t: ConversationThread) =>
+    t.unread && (!t.unreadBy || t.unreadBy === role || t.unreadBy === "both");
+
+  const scheduleSpecialistReply = (thread: ConversationThread) => {
+    if (role !== "giver" || thread.isSpecialist === false) return;
+    setTypingThreadId(thread.id);
+    window.setTimeout(() => {
+      void triggerSpecialistReply(thread.id).finally(() => {
+        setTypingThreadId((cur) => (cur === thread.id ? null : cur));
+      });
+    }, 750);
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const base: ChatAttachment = {
+      name: file.name,
+      size: formatFileSize(file.size),
+      mimeType: file.type || undefined,
+    };
+    if (file.size <= 1_400_000) {
+      const reader = new FileReader();
+      reader.onload = () => {
+        setStagedAttachment({
+          ...base,
+          url: typeof reader.result === "string" ? reader.result : undefined,
+        });
+      };
+      reader.readAsDataURL(file);
+    } else {
+      setStagedAttachment(base);
+      showToast("File metadata attached (over 1.4 MB)", "info");
+    }
+    e.target.value = "";
+  };
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeThread || !draft.trim()) return;
+    if (!activeThread || (!draft.trim() && !stagedAttachment)) return;
     setSending(true);
     try {
       const text = draft.trim();
+      const attachment = stagedAttachment ?? undefined;
       setDraft("");
-      await sendThreadMessage(activeThread.id, { text });
+      setStagedAttachment(null);
+      const updated = await sendThreadMessage(activeThread.id, {
+        text: text || undefined,
+        attachment,
+        senderRole: role,
+      });
+      if (updated) {
+        scheduleSpecialistReply(updated);
+      }
     } finally {
       setSending(false);
     }
   };
 
-  const handleAttachFile = async () => {
-    if (!activeThread) return;
-    await sendThreadMessage(activeThread.id, {
-      text: "Shared updated project asset.",
-      attachment: {
-        name: `BriefReady_Spec_${Date.now().toString(36).slice(-4)}.pdf`,
-        size: "2.1 MB",
-      },
-    });
-    showToast("Attachment sent", "success");
-  };
-
   const handleSendBrief = async (brief: Brief) => {
     if (!activeThread) return;
-    await sendThreadMessage(activeThread.id, {
+    const updated = await sendThreadMessage(activeThread.id, {
       text: `Attached brief: ${brief.title}`,
+      senderRole: role,
       linkedBrief: {
         id: brief.id,
         title: brief.title,
@@ -112,6 +253,9 @@ export default function MessagesClient() {
     });
     setBriefPickerOpen(false);
     showToast("Brief attached", "success");
+    if (updated) {
+      scheduleSpecialistReply(updated);
+    }
   };
 
   const handleCreateOffer = async (e: React.FormEvent) => {
@@ -123,10 +267,12 @@ export default function MessagesClient() {
 
     await sendThreadMessage(activeThread.id, {
       text: `Custom offer: ${offerTitle.trim()}`,
+      senderRole: role,
       offer: {
         title: offerTitle.trim(),
-        price,
+        price: Math.round(price),
         deliveryDays: Number.isFinite(days) && days > 0 ? Math.round(days) : 4,
+        briefId: linkedBrief?.id,
       },
     });
     setOfferOpen(false);
@@ -134,35 +280,93 @@ export default function MessagesClient() {
     showToast("Offer sent", "success");
   };
 
-  const handleAcceptOffer = async (messageId: string) => {
+  const handleOfferAction = async (
+    messageId: string,
+    action: "accept" | "decline"
+  ) => {
     if (!activeThread) return;
-    const order = await acceptCustomOffer(activeThread.id, messageId);
-    if (order) {
-      showToast(`Created ${order.code}`, "success");
+    const res = await respondToOffer(activeThread.id, messageId, action);
+    if (res) {
+      showToast(
+        action === "accept"
+          ? res.order
+            ? `Started ${res.order.code}`
+            : "Offer accepted"
+          : "Offer declined",
+        action === "accept" ? "success" : "info"
+      );
     }
   };
 
+  const handleStartWithSpecialist = async (service: ServiceItem) => {
+    const thread = await openSellerChat({
+      sellerName: service.sellerName,
+      sellerAvatar: service.sellerAvatar,
+      serviceId: service.id,
+      isSpecialist: true,
+    });
+    if (thread) {
+      setActiveId(thread.id);
+      setMobileView("chat");
+    }
+    setNewChatOpen(false);
+  };
+
+  const handleStartWithBrief = async (brief: Brief) => {
+    const thread = await openBriefChat(brief);
+    if (thread) {
+      setActiveId(thread.id);
+      setMobileView("chat");
+    }
+    setNewChatOpen(false);
+  };
+
+  const activeDisplay = activeThread ? getThreadDisplay(activeThread) : null;
+  const milestoneTotal = linkedOrder?.milestones?.length ?? 0;
+  const milestoneDone =
+    linkedOrder?.milestones?.filter((m) => m.done).length ?? 0;
+
   return (
-    <div className="max-w-[1280px] mx-auto w-full px-4 sm:px-6 py-6 flex-1 flex flex-col">
-      <div className="flex items-center justify-between gap-3 mb-4">
-        <h1 className="text-[28px] font-semibold tracking-[-0.025em] text-[var(--label)]">
-          Messages
-        </h1>
-        <button
-          type="button"
-          onClick={() => setShowRail((v) => !v)}
-          aria-label="Toggle order context"
-          className="hidden lg:inline-flex items-center gap-1.5 h-[34px] px-3 rounded-full border border-[var(--separator-strong)] text-[13px] font-medium text-[var(--label-2)] hover:text-[var(--label)] cursor-pointer"
-        >
-          <PanelRight className="w-4 h-4" aria-hidden="true" />
-          Details
-        </button>
+    <div className="max-w-[1280px] mx-auto w-full px-4 sm:px-6 py-5 flex-1 flex flex-col">
+      <div className="flex items-center justify-between gap-3 mb-3.5">
+        <div className="flex items-center gap-2.5">
+          <h1 className="text-[28px] font-semibold tracking-[-0.025em] text-[var(--label)]">
+            Messages
+          </h1>
+          <span className="px-2.5 py-0.5 rounded-full bg-[var(--surface)] border border-[var(--separator)] text-[12px] font-medium text-[var(--label-2)]">
+            {role === "giver" ? "Task Giver" : "Task Doer"}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => setNewChatOpen(true)}
+          >
+            <MessageSquarePlus className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>New</span>
+          </Button>
+          <button
+            type="button"
+            onClick={() => setShowRail((v) => !v)}
+            aria-label="Toggle order context"
+            className="hidden lg:inline-flex items-center gap-1.5 h-[34px] px-3 rounded-full border border-[var(--separator-strong)] text-[13px] font-medium text-[var(--label-2)] hover:text-[var(--label)] cursor-pointer"
+          >
+            <PanelRight className="w-4 h-4" aria-hidden="true" />
+            Details
+          </button>
+        </div>
       </div>
 
-      <div className="surface-card rounded-[20px] overflow-hidden grid lg:grid-cols-12 min-h-[580px]">
+      <div className="surface-card rounded-[20px] overflow-hidden grid lg:grid-cols-12 h-[calc(100vh-148px)] min-h-[540px] max-h-[780px]">
         {/* Left Threads List */}
-        <aside className="lg:col-span-3 border-b lg:border-b-0 lg:border-r border-[var(--separator)] flex flex-col">
-          <div className="p-3 border-b border-[var(--separator)]">
+        <aside
+          className={`${
+            mobileView === "list" ? "flex" : "hidden lg:flex"
+          } lg:col-span-3 border-r border-[var(--separator)] flex-col min-h-0`}
+        >
+          <div className="p-3 border-b border-[var(--separator)] shrink-0">
             <div className="relative">
               <Search
                 className="w-3.5 h-3.5 text-[var(--label-3)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
@@ -179,14 +383,19 @@ export default function MessagesClient() {
             </div>
           </div>
 
-          <ul className="divide-y divide-[var(--separator)] overflow-y-auto flex-1">
+          <ul className="divide-y divide-[var(--separator)] overflow-y-auto flex-1 min-h-0">
             {filteredThreads.map((t) => {
               const isSelected = activeThread?.id === t.id;
+              const disp = getThreadDisplay(t);
+              const unread = isUnreadForRole(t);
               return (
                 <li key={t.id}>
                   <button
                     type="button"
-                    onClick={() => setActiveId(t.id)}
+                    onClick={() => {
+                      setActiveId(t.id);
+                      setMobileView("chat");
+                    }}
                     className={`w-full px-3.5 py-3 flex items-center gap-3 text-left transition-hig cursor-pointer ${
                       isSelected
                         ? "bg-[var(--accent)]/10"
@@ -194,25 +403,31 @@ export default function MessagesClient() {
                     }`}
                   >
                     <SmartImage
-                      src={t.avatar}
-                      alt={t.name}
+                      src={disp.avatar}
+                      alt={disp.title}
                       avatar
                       className="w-9 h-9 rounded-full object-cover shrink-0"
                     />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-[13.5px] font-semibold text-[var(--label)] truncate">
-                          {t.name}
+                          {disp.title}
                         </span>
                         <span className="text-[11px] text-[var(--label-3)] shrink-0">
                           {t.lastTimestamp}
                         </span>
                       </div>
-                      <p className="text-[12.5px] text-[var(--label-2)] truncate">
+                      <p
+                        className={`text-[12.5px] truncate ${
+                          unread
+                            ? "text-[var(--label)] font-medium"
+                            : "text-[var(--label-2)]"
+                        }`}
+                      >
                         {t.preview}
                       </p>
                     </div>
-                    {t.unread && (
+                    {unread && (
                       <span
                         className="w-2 h-2 rounded-full bg-[var(--accent)] shrink-0"
                         aria-label="Unread"
@@ -228,140 +443,381 @@ export default function MessagesClient() {
         {/* Center Chat Pane */}
         <section
           className={`${
+            mobileView === "chat" ? "flex" : "hidden lg:flex"
+          } ${
             showRail ? "lg:col-span-6" : "lg:col-span-9"
-          } flex flex-col min-w-0`}
+          } flex-col min-w-0 min-h-0`}
         >
-          {activeThread ? (
+          {activeThread && activeDisplay ? (
             <>
-              <div className="px-4 py-3 border-b border-[var(--separator)] flex items-center gap-3">
+              <div className="px-4 py-3 border-b border-[var(--separator)] flex items-center gap-2.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setMobileView("list")}
+                  aria-label="Back to conversations"
+                  className="lg:hidden p-1.5 -ml-1 rounded-full text-[var(--label-2)] hover:bg-[var(--separator)] cursor-pointer"
+                >
+                  <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+                </button>
                 <SmartImage
-                  src={activeThread.avatar}
-                  alt={activeThread.name}
+                  src={activeDisplay.avatar}
+                  alt={activeDisplay.title}
                   avatar
                   className="w-8 h-8 rounded-full object-cover shrink-0"
                 />
-                <div className="min-w-0">
+                <div className="min-w-0 flex-1">
                   <p className="text-[14.5px] font-semibold text-[var(--label)] truncate">
-                    {activeThread.name}
+                    {activeDisplay.title}
                   </p>
                   <p className="text-[12px] text-[var(--label-3)] truncate">
-                    {activeThread.statusText}
+                    {activeDisplay.subtitle}
                   </p>
                 </div>
               </div>
 
-              <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-[var(--surface-2)]/40">
-                {activeThread.messages.map((msg) => {
-                  const isMe = msg.sender === "me";
-                  return (
-                    <div
-                      key={msg.id}
-                      className={`flex flex-col ${
-                        isMe ? "items-end" : "items-start"
-                      }`}
-                    >
+              <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3 bg-[var(--surface-2)]/40">
+                {activeThread.messages.length === 0 ? (
+                  <div className="h-full flex items-center justify-center text-[13.5px] text-[var(--label-3)]">
+                    Start the conversation
+                  </div>
+                ) : (
+                  activeThread.messages.map((msg) => {
+                    const msgRole =
+                      msg.senderRole ?? (msg.sender === "me" ? "giver" : "doer");
+                    const isMe = msgRole === role;
+                    const offerStatus =
+                      msg.offer?.status ??
+                      (msg.offer?.accepted ? "accepted" : "pending");
+                    const isImageData = Boolean(
+                      msg.attachment?.url &&
+                        msg.attachment.url.startsWith("data:image/")
+                    );
+
+                    return (
                       <div
-                        className={`max-w-[82%] rounded-[16px] px-3.5 py-2.5 text-[14px] leading-relaxed space-y-2 ${
-                          isMe
-                            ? "bg-[var(--accent)] text-white"
-                            : "bg-[var(--surface)] border border-[var(--separator)] text-[var(--label)]"
+                        key={msg.id}
+                        className={`flex flex-col ${
+                          isMe ? "items-end" : "items-start"
                         }`}
                       >
-                        <p>{msg.text}</p>
+                        <div
+                          className={`max-w-[84%] rounded-[16px] px-3.5 py-2.5 text-[14px] leading-relaxed space-y-2 ${
+                            isMe
+                              ? "bg-[var(--accent)] text-white"
+                              : "bg-[var(--surface)] border border-[var(--separator)] text-[var(--label)]"
+                          }`}
+                        >
+                          <p className="whitespace-pre-wrap break-words">{msg.text}</p>
 
-                        {msg.attachment && (
-                          <div
-                            className={`flex items-center gap-2 px-2.5 py-1.5 rounded-[10px] text-[12.5px] ${
-                              isMe
-                                ? "bg-white/15 text-white"
-                                : "bg-[var(--surface-2)] text-[var(--label)]"
-                            }`}
-                          >
-                            <Paperclip className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                            <span className="truncate font-medium">
-                              {msg.attachment.name}
-                            </span>
-                            <span className="opacity-75 shrink-0">
-                              {msg.attachment.size}
-                            </span>
-                          </div>
-                        )}
-
-                        {msg.linkedBrief && (
-                          <Link
-                            href={`/workspace/${msg.linkedBrief.id}`}
-                            className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-[10px] text-[12.5px] ${
-                              isMe
-                                ? "bg-white/15 text-white hover:bg-white/25"
-                                : "bg-[var(--accent-soft)] text-[var(--accent)] hover:opacity-90"
-                            }`}
-                          >
-                            <span className="inline-flex items-center gap-1.5 font-semibold truncate">
-                              <FileText className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                              {msg.linkedBrief.title}
-                            </span>
-                            <span className="shrink-0 opacity-80">
-                              {msg.linkedBrief.openCount} open
-                            </span>
-                          </Link>
-                        )}
-
-                        {msg.offer && (
-                          <div
-                            className={`rounded-[12px] p-3 space-y-2 ${
-                              isMe
-                                ? "bg-white/15 text-white"
-                                : "bg-[var(--surface-2)] border border-[var(--separator)] text-[var(--label)]"
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold">
-                                <Handshake className="w-3.5 h-3.5" aria-hidden="true" />
-                                {msg.offer.title}
-                              </span>
-                              <span className="text-[14px] font-semibold tabular-nums">
-                                ${msg.offer.price}
-                              </span>
-                            </div>
-                            <div className="flex items-center justify-between gap-2 text-[12px]">
-                              <span className="opacity-80">
-                                {msg.offer.deliveryDays} days delivery
-                              </span>
-                              {msg.offer.accepted ? (
-                                <span className="inline-flex items-center gap-1 font-semibold">
-                                  <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                                  Accepted
+                          {msg.attachment && (
+                            isImageData ? (
+                              <a
+                                href={msg.attachment.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="block rounded-[10px] overflow-hidden border border-black/10"
+                              >
+                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                <img
+                                  src={msg.attachment.url}
+                                  alt={msg.attachment.name}
+                                  className="max-h-[200px] w-auto object-cover"
+                                />
+                              </a>
+                            ) : msg.attachment.url ? (
+                              <a
+                                href={msg.attachment.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                download={
+                                  msg.attachment.url.startsWith("data:")
+                                    ? msg.attachment.name
+                                    : undefined
+                                }
+                                className={`flex items-center gap-2 px-2.5 py-1.5 rounded-[10px] text-[12.5px] hover:opacity-90 ${
+                                  isMe
+                                    ? "bg-white/15 text-white"
+                                    : "bg-[var(--surface-2)] text-[var(--accent)]"
+                                }`}
+                              >
+                                <Paperclip className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                <span className="truncate font-medium underline underline-offset-2">
+                                  {msg.attachment.name}
                                 </span>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => handleAcceptOffer(msg.id)}
-                                  className="px-2.5 py-1 rounded-full bg-white text-[var(--accent)] text-[12px] font-semibold hover:opacity-90 cursor-pointer"
-                                >
-                                  Accept Offer
-                                </button>
-                              )}
+                                <span className="opacity-75 shrink-0">
+                                  {msg.attachment.size}
+                                </span>
+                              </a>
+                            ) : (
+                              <div
+                                className={`flex items-center gap-2 px-2.5 py-1.5 rounded-[10px] text-[12.5px] ${
+                                  isMe
+                                    ? "bg-white/15 text-white"
+                                    : "bg-[var(--surface-2)] text-[var(--label)]"
+                                }`}
+                              >
+                                <Paperclip className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                <span className="truncate font-medium">
+                                  {msg.attachment.name}
+                                </span>
+                                <span className="opacity-75 shrink-0">
+                                  {msg.attachment.size}
+                                </span>
+                              </div>
+                            )
+                          )}
+
+                          {msg.linkedBrief && (
+                            <Link
+                              href={`/workspace/${msg.linkedBrief.id}`}
+                              className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-[10px] text-[12.5px] ${
+                                isMe
+                                  ? "bg-white/15 text-white hover:bg-white/25"
+                                  : "bg-[var(--accent-soft)] text-[var(--accent)] hover:opacity-90"
+                              }`}
+                            >
+                              <span className="inline-flex items-center gap-1.5 font-semibold truncate">
+                                <FileText className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                {msg.linkedBrief.title}
+                              </span>
+                              <span className="shrink-0 opacity-85">
+                                Open
+                              </span>
+                            </Link>
+                          )}
+
+                          {msg.questionsCard && (
+                            <div
+                              className={`rounded-[12px] p-3 space-y-2 ${
+                                isMe
+                                  ? "bg-white/15 text-white"
+                                  : "bg-[var(--surface-2)] border border-[var(--separator)] text-[var(--label)]"
+                              }`}
+                            >
+                              <div className="flex items-center gap-1.5 text-[12.5px] font-semibold">
+                                <HelpCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                <span>
+                                  {msg.questionsCard.openCount} questions ·{" "}
+                                  {msg.questionsCard.briefTitle}
+                                </span>
+                              </div>
+                              <ul className="text-[12.5px] opacity-90 space-y-0.5">
+                                {msg.questionsCard.questions.slice(0, 5).map((q) => (
+                                  <li key={q}>· {q}</li>
+                                ))}
+                              </ul>
+                              <Link
+                                href={`/workspace/${msg.questionsCard.briefId}?role=giver`}
+                                className={`inline-flex items-center px-2.5 py-1 rounded-full text-[12px] font-semibold ${
+                                  isMe
+                                    ? "bg-white text-[var(--accent)]"
+                                    : "bg-[var(--accent)] text-white"
+                                }`}
+                              >
+                                Answer Questions
+                              </Link>
                             </div>
-                          </div>
-                        )}
+                          )}
+
+                          {msg.offer && (
+                            <div
+                              className={`rounded-[12px] p-3 space-y-2 ${
+                                isMe
+                                  ? "bg-white/15 text-white"
+                                  : "bg-[var(--surface-2)] border border-[var(--separator)] text-[var(--label)]"
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold">
+                                  <Handshake className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                  {msg.offer.title}
+                                </span>
+                                <span className="text-[14px] font-semibold tabular-nums">
+                                  ${msg.offer.price}
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                                <span className="opacity-80">
+                                  {msg.offer.deliveryDays} days delivery
+                                </span>
+                                {offerStatus === "accepted" ? (
+                                  <span className="inline-flex items-center gap-1 font-semibold">
+                                    <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                    Accepted
+                                  </span>
+                                ) : offerStatus === "declined" ? (
+                                  <span className="opacity-75 font-medium">
+                                    Declined
+                                  </span>
+                                ) : !isMe ? (
+                                  <div className="flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void handleOfferAction(msg.id, "decline")
+                                      }
+                                      className="px-2.5 py-1 rounded-full border border-[var(--separator-strong)] text-[12px] font-medium text-[var(--label-2)] hover:text-[var(--label)] cursor-pointer"
+                                    >
+                                      Decline
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void handleOfferAction(msg.id, "accept")
+                                      }
+                                      className="px-2.5 py-1 rounded-full bg-[var(--accent)] text-white text-[12px] font-semibold hover:opacity-90 cursor-pointer"
+                                    >
+                                      Accept &amp; Start
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <span className="opacity-80">
+                                    Awaiting response
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          )}
+
+                          {msg.delivery && (
+                            <div
+                              className={`rounded-[12px] p-3 space-y-2 ${
+                                isMe
+                                  ? "bg-white/15 text-white"
+                                  : "bg-[var(--surface-2)] border border-[var(--separator)] text-[var(--label)]"
+                              }`}
+                            >
+                              <p className="text-[12px] font-semibold">
+                                Delivery · {msg.delivery.orderCode}
+                              </p>
+                              <p className="text-[13px] opacity-95 whitespace-pre-wrap">
+                                {msg.delivery.note}
+                              </p>
+                              {msg.delivery.attachments.length > 0 && (
+                                <div className="flex flex-wrap gap-1.5">
+                                  {msg.delivery.attachments.map((att, idx) =>
+                                    att.url ? (
+                                      <a
+                                        key={`${att.name}-${idx}`}
+                                        href={att.url}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        download={
+                                          att.url.startsWith("data:")
+                                            ? att.name
+                                            : undefined
+                                        }
+                                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11.5px] font-medium ${
+                                          isMe
+                                            ? "bg-white/20 text-white"
+                                            : "bg-[var(--surface)] border border-[var(--separator)] text-[var(--accent)]"
+                                        }`}
+                                      >
+                                        <Paperclip className="w-3 h-3" aria-hidden="true" />
+                                        {att.name}
+                                      </a>
+                                    ) : (
+                                      <span
+                                        key={`${att.name}-${idx}`}
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/10 text-[11.5px]"
+                                      >
+                                        <Paperclip className="w-3 h-3" aria-hidden="true" />
+                                        {att.name}
+                                      </span>
+                                    )
+                                  )}
+                                </div>
+                              )}
+                              {!isMe &&
+                                role === "giver" &&
+                                linkedOrder?.id === msg.delivery.orderId &&
+                                linkedOrder.status === "review" && (
+                                  <div className="flex items-center gap-1.5 pt-1">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setRevModalOrderId(msg.delivery!.orderId)
+                                      }
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-[var(--separator-strong)] text-[12px] font-medium text-[var(--label-2)] cursor-pointer"
+                                    >
+                                      <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                                      Revision
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        const ok = await updateOrderStatus(
+                                          msg.delivery!.orderId,
+                                          "approve"
+                                        );
+                                        if (ok) showToast("Delivery approved", "success");
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--accent)] text-white text-[12px] font-semibold cursor-pointer"
+                                    >
+                                      <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
+                                      Approve
+                                    </button>
+                                  </div>
+                                )}
+                            </div>
+                          )}
+                        </div>
+                        <span className="text-[11px] text-[var(--label-3)] mt-1 px-1">
+                          {msg.senderName ? `${msg.senderName} · ` : ""}
+                          {msg.time}
+                        </span>
                       </div>
-                      <span className="text-[11px] text-[var(--label-3)] mt-1 px-1">
-                        {msg.time}
-                      </span>
+                    );
+                  })
+                )}
+
+                {typingThreadId === activeThread.id && (
+                  <div className="flex items-start">
+                    <div className="px-3.5 py-2 rounded-[16px] bg-[var(--surface)] border border-[var(--separator)] text-[13px] text-[var(--label-2)]">
+                      {activeDisplay.title} is typing…
                     </div>
-                  );
-                })}
+                  </div>
+                )}
+
+                <div ref={messagesEndRef} />
               </div>
 
               {/* Composer */}
               <form
                 onSubmit={handleSend}
-                className="p-3 border-t border-[var(--separator)] bg-[var(--surface)] space-y-2"
+                className="p-3 border-t border-[var(--separator)] bg-[var(--surface)] space-y-2 shrink-0"
               >
+                {stagedAttachment && (
+                  <div className="flex items-center gap-2 px-3 py-1.5 rounded-[10px] bg-[var(--surface-2)] border border-[var(--separator)] text-[12.5px] text-[var(--label)] w-fit max-w-full">
+                    <Paperclip className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" aria-hidden="true" />
+                    <span className="truncate font-medium">
+                      {stagedAttachment.name}
+                    </span>
+                    <span className="text-[var(--label-3)] shrink-0">
+                      {stagedAttachment.size}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setStagedAttachment(null)}
+                      aria-label="Remove attachment"
+                      className="text-[var(--label-3)] hover:text-[var(--status-review-fg)] cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                )}
+
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  className="hidden"
+                  onChange={handleFileChange}
+                />
+
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={handleAttachFile}
+                    onClick={() => fileInputRef.current?.click()}
                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--separator)] text-[12px] font-medium text-[var(--label-2)] hover:text-[var(--label)] cursor-pointer"
                   >
                     <Paperclip className="w-3 h-3" aria-hidden="true" />
@@ -397,7 +853,7 @@ export default function MessagesClient() {
                     type="submit"
                     size="sm"
                     variant="primary"
-                    disabled={sending || !draft.trim()}
+                    disabled={sending || (!draft.trim() && !stagedAttachment)}
                   >
                     <Send className="w-3.5 h-3.5" aria-hidden="true" />
                     Send
@@ -412,58 +868,185 @@ export default function MessagesClient() {
           )}
         </section>
 
-        {/* Right Order Context Rail */}
+        {/* Right Context Rail */}
         {showRail && (
-          <aside className="hidden lg:flex lg:col-span-3 border-l border-[var(--separator)] p-4 flex-col gap-4">
-            <h2 className="text-[12px] font-semibold uppercase tracking-[0.06em] text-[var(--label-3)]">
-              Order Context
-            </h2>
-            {linkedOrder ? (
-              <div className="space-y-3">
-                <SmartImage
-                  src={linkedOrder.image}
-                  alt={linkedOrder.title}
-                  className="w-full aspect-[16/10] rounded-[12px] object-cover"
-                />
-                <div className="space-y-1">
-                  <p className="text-[12px] font-mono text-[var(--label-3)]">
-                    {linkedOrder.code}
-                  </p>
-                  <p className="text-[14.5px] font-semibold text-[var(--label)] leading-snug">
-                    {linkedOrder.title}
-                  </p>
-                  <p className="text-[13px] text-[var(--label-2)]">
-                    {linkedOrder.statusLabel} · {linkedOrder.dueLabel}
-                  </p>
-                  <p className="text-[14px] font-semibold text-[var(--label)] tabular-nums">
-                    ${linkedOrder.price}
-                  </p>
-                </div>
-                <div className="flex flex-col gap-2 pt-2 border-t border-[var(--separator)]">
-                  <Link
-                    href="/orders"
-                    className="w-full inline-flex items-center justify-center h-[36px] rounded-full bg-[var(--accent)] text-white text-[13px] font-medium hover:bg-[var(--accent-hover)] transition-hig"
-                  >
-                    Open Order
-                  </Link>
-                  {linkedOrder.briefId && (
+          <aside className="hidden lg:flex lg:col-span-3 border-l border-[var(--separator)] p-4 flex-col gap-5 overflow-y-auto min-h-0">
+            <div className="space-y-3">
+              <h2 className="text-[12px] font-semibold uppercase tracking-[0.06em] text-[var(--label-3)]">
+                Order Context
+              </h2>
+              {linkedOrder ? (
+                <div className="space-y-3">
+                  <SmartImage
+                    src={linkedOrder.image}
+                    alt={linkedOrder.title}
+                    className="w-full aspect-[16/10] rounded-[12px] object-cover"
+                  />
+                  <div className="space-y-1">
+                    <p className="text-[12px] font-mono text-[var(--label-3)]">
+                      {linkedOrder.code}
+                    </p>
+                    <p className="text-[14.5px] font-semibold text-[var(--label)] leading-snug">
+                      {linkedOrder.title}
+                    </p>
+                    <p className="text-[13px] text-[var(--label-2)]">
+                      {linkedOrder.statusLabel} · {linkedOrder.dueLabel}
+                    </p>
+                    <p className="text-[14px] font-semibold text-[var(--label)] tabular-nums">
+                      ${linkedOrder.price}
+                      {milestoneTotal > 0 && (
+                        <span className="font-normal text-[var(--label-3)]">
+                          {" "}
+                          · {milestoneDone}/{milestoneTotal} done
+                        </span>
+                      )}
+                    </p>
+                  </div>
+                  <div className="flex flex-col gap-2 pt-2 border-t border-[var(--separator)]">
+                    {role === "doer" && linkedOrder.status === "active" && (
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        className="w-full"
+                        onClick={() => setSubmitOpen(true)}
+                      >
+                        Submit Delivery
+                      </Button>
+                    )}
+                    {role === "giver" && linkedOrder.status === "review" && (
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        className="w-full"
+                        onClick={async () => {
+                          const ok = await updateOrderStatus(
+                            linkedOrder.id,
+                            "approve"
+                          );
+                          if (ok) showToast("Delivery approved", "success");
+                        }}
+                      >
+                        Approve Delivery
+                      </Button>
+                    )}
+                    {role === "giver" && linkedOrder.status === "proposed" && (
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        className="w-full"
+                        onClick={async () => {
+                          const ok = await updateOrderStatus(
+                            linkedOrder.id,
+                            "accept_proposal"
+                          );
+                          if (ok) showToast("Proposal accepted", "success");
+                        }}
+                      >
+                        Accept Proposal
+                      </Button>
+                    )}
                     <Link
-                      href={`/workspace/${linkedOrder.briefId}`}
+                      href="/orders"
                       className="w-full inline-flex items-center justify-center h-[36px] rounded-full border border-[var(--separator-strong)] text-[13px] font-medium text-[var(--label)] hover:bg-[var(--surface-2)] transition-hig"
                     >
-                      View Brief
+                      Open Order
                     </Link>
-                  )}
+                  </div>
                 </div>
+              ) : (
+                <p className="text-[13px] text-[var(--label-3)]">
+                  No linked order
+                </p>
+              )}
+            </div>
+
+            {linkedBrief && (
+              <div className="space-y-2.5 pt-4 border-t border-[var(--separator)]">
+                <h2 className="text-[12px] font-semibold uppercase tracking-[0.06em] text-[var(--label-3)]">
+                  Brief Context
+                </h2>
+                <p className="text-[14px] font-semibold text-[var(--label)] leading-snug">
+                  {linkedBrief.title}
+                </p>
+                <p className="text-[12.5px] text-[var(--label-2)] tabular-nums">
+                  {linkedBrief.category} · {countBlockingOpen(linkedBrief.items)} open
+                </p>
+                <Link
+                  href={`/workspace/${linkedBrief.id}${linkedOrder ? "?tab=work" : ""}`}
+                  className="w-full inline-flex items-center justify-center h-[36px] rounded-full border border-[var(--separator-strong)] text-[13px] font-medium text-[var(--label)] hover:bg-[var(--surface-2)] transition-hig"
+                >
+                  Open Workspace
+                </Link>
               </div>
-            ) : (
-              <p className="text-[13px] text-[var(--label-3)]">
-                No linked order
-              </p>
             )}
           </aside>
         )}
       </div>
+
+      {/* New Message Sheet */}
+      <Sheet
+        open={newChatOpen}
+        onClose={() => setNewChatOpen(false)}
+        title="New Message"
+      >
+        <div className="space-y-5">
+          <div className="space-y-2">
+            <p className="text-[12px] font-semibold uppercase tracking-[0.06em] text-[var(--label-3)]">
+              Specialists
+            </p>
+            <ul className="divide-y divide-[var(--separator)]">
+              {specialists.map((s) => (
+                <li key={s.id}>
+                  <button
+                    type="button"
+                    onClick={() => void handleStartWithSpecialist(s)}
+                    className="w-full py-2.5 flex items-center gap-3 text-left hover:text-[var(--accent)] cursor-pointer"
+                  >
+                    <SmartImage
+                      src={s.sellerAvatar}
+                      alt={s.sellerName}
+                      avatar
+                      className="w-8 h-8 rounded-full object-cover shrink-0"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[14px] font-medium truncate">
+                        {s.sellerName}
+                      </p>
+                      <p className="text-[12px] text-[var(--label-3)] truncate">
+                        {s.category}
+                      </p>
+                    </div>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          <div className="space-y-2 pt-2 border-t border-[var(--separator)]">
+            <p className="text-[12px] font-semibold uppercase tracking-[0.06em] text-[var(--label-3)]">
+              Briefs
+            </p>
+            <ul className="divide-y divide-[var(--separator)]">
+              {briefs.map((b) => (
+                <li key={b.id}>
+                  <button
+                    type="button"
+                    onClick={() => void handleStartWithBrief(b)}
+                    className="w-full py-2.5 flex items-center justify-between gap-3 text-left hover:text-[var(--accent)] cursor-pointer"
+                  >
+                    <span className="text-[14px] font-medium truncate">
+                      {b.title}
+                    </span>
+                    <span className="text-[12px] text-[var(--label-3)] shrink-0 tabular-nums">
+                      {countBlockingOpen(b.items)} open
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      </Sheet>
 
       {/* Attach Brief Picker */}
       <Sheet
@@ -476,7 +1059,7 @@ export default function MessagesClient() {
             <li key={b.id}>
               <button
                 type="button"
-                onClick={() => handleSendBrief(b)}
+                onClick={() => void handleSendBrief(b)}
                 className="w-full py-3 flex items-center justify-between gap-3 text-left hover:text-[var(--accent)] cursor-pointer"
               >
                 <span className="text-[14.5px] font-medium truncate">
@@ -537,6 +1120,57 @@ export default function MessagesClient() {
             </Button>
             <Button type="submit" variant="primary">
               Send Offer
+            </Button>
+          </div>
+        </form>
+      </Sheet>
+
+      {linkedOrder && (
+        <SubmitDeliverySheet
+          open={submitOpen}
+          onClose={() => setSubmitOpen(false)}
+          orderCode={linkedOrder.code}
+          onSubmit={async (note, attachments) => {
+            const ok = await updateOrderStatus(linkedOrder.id, "submit_delivery", {
+              note,
+              deliveryAttachments: attachments,
+            });
+            if (ok) showToast("Delivery submitted", "success");
+          }}
+        />
+      )}
+
+      <Sheet
+        open={Boolean(revModalOrderId)}
+        onClose={() => setRevModalOrderId(null)}
+        title="Request Revision"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!revModalOrderId) return;
+            const ok = await updateOrderStatus(revModalOrderId, "request_revision", {
+              note: revNote.trim(),
+            });
+            if (ok) showToast("Revision requested", "info");
+            setRevNote("");
+            setRevModalOrderId(null);
+          }}
+          className="space-y-4"
+        >
+          <Textarea
+            rows={4}
+            placeholder="Describe what needs updating…"
+            value={revNote}
+            onChange={(e) => setRevNote(e.target.value)}
+            required
+          />
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={() => setRevModalOrderId(null)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary">
+              Send Request
             </Button>
           </div>
         </form>

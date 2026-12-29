@@ -1,18 +1,22 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { useParams, useSearchParams } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import {
   ArrowLeft,
   ArrowLeftRight,
+  Briefcase,
   Check,
+  CheckCircle2,
   ChevronDown,
   Compass,
   FileText,
+  HelpCircle,
   Loader2,
   Mail,
   MessageCircle,
+  MessageSquare,
   Reply,
   Send,
   Trash2,
@@ -32,6 +36,9 @@ import type { ExportFormat } from "@/components/workspace/ExportBar";
 import { ExportPreviewSheet } from "@/components/workspace/ExportPreviewSheet";
 import { ShareSheet } from "@/components/workspace/ShareSheet";
 import { MatchTalentDrawer } from "@/components/workspace/MatchTalentDrawer";
+import { StartProjectSheet } from "@/components/workspace/StartProjectSheet";
+import { SubmitDeliverySheet } from "@/components/workspace/SubmitDeliverySheet";
+import { WorkExecutionPane } from "@/components/workspace/WorkExecutionPane";
 import { useApp } from "@/components/AppProvider";
 import { loadBriefById } from "@/lib/storage";
 import { reconcileConflicts } from "@/lib/meaningCheck";
@@ -44,20 +51,39 @@ import {
 } from "@/lib/types";
 
 type MobileTab = "brief" | "source";
+type WorkspaceTab = "brief" | "work";
 
 function WorkspaceInner() {
   const params = useParams<{ id: string }>();
   const searchParams = useSearchParams();
-  const { role, setRole, settings, showToast, briefs, syncBrief } = useApp();
+  const router = useRouter();
+  const {
+    role,
+    setRole,
+    settings,
+    showToast,
+    briefs,
+    orders,
+    threads,
+    syncBrief,
+    startProjectFromBrief,
+    updateOrderStatus,
+    openBriefChat,
+    sendThreadMessage,
+  } = useApp();
 
   const roleOverride = searchParams.get("role");
   const effectiveRole =
     roleOverride === "giver" || roleOverride === "doer" ? roleOverride : role;
+  const queryTab = searchParams.get("tab");
 
   const [brief, setBrief] = useState<Brief | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [activeItemId, setActiveItemId] = useState<string | null>(null);
   const [mobileTab, setMobileTab] = useState<MobileTab>("brief");
+  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>(
+    queryTab === "work" ? "work" : "brief"
+  );
 
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -69,6 +95,8 @@ function WorkspaceInner() {
   const [previewFormat, setPreviewFormat] = useState<ExportFormat | null>(null);
   const [shareOpen, setShareOpen] = useState(false);
   const [matchOpen, setMatchOpen] = useState(false);
+  const [startOpen, setStartOpen] = useState(false);
+  const [submitOpen, setSubmitOpen] = useState(false);
   const [clearOpen, setClearOpen] = useState(false);
 
   const [editingTitle, setEditingTitle] = useState(false);
@@ -132,6 +160,28 @@ function WorkspaceInner() {
     };
   }, [menuOpen]);
 
+  const linkedOrder = useMemo(() => {
+    if (!brief) return undefined;
+    return (
+      (brief.linkedOrderId
+        ? orders.find((o) => o.id === brief.linkedOrderId)
+        : undefined) ?? orders.find((o) => o.briefId === brief.id)
+    );
+  }, [brief, orders]);
+
+  const linkedThread = useMemo(() => {
+    if (!brief) return undefined;
+    return (
+      (brief.linkedThreadId
+        ? threads.find((t) => t.id === brief.linkedThreadId)
+        : undefined) ??
+      (linkedOrder
+        ? threads.find((t) => t.orderId === linkedOrder.id)
+        : undefined) ??
+      threads.find((t) => t.briefId === brief.id)
+    );
+  }, [brief, threads, linkedOrder]);
+
   const persist = (next: Brief) => {
     const updated: Brief = { ...next, updatedAt: new Date().toISOString() };
     setBrief(updated);
@@ -167,6 +217,49 @@ function WorkspaceInner() {
 
   const openCount = countBlockingOpen(brief.items);
   const isGiver = effectiveRole === "giver";
+  const doneMilestones = linkedOrder?.milestones?.filter((m) => m.done).length ?? 0;
+  const totalMilestones = linkedOrder?.milestones?.length ?? 0;
+
+  const handleOpenChat = async () => {
+    if (linkedThread) {
+      router.push(`/messages?thread=${encodeURIComponent(linkedThread.id)}`);
+      return;
+    }
+    const created = await openBriefChat(brief);
+    if (created) {
+      setBrief((prev) => (prev ? { ...prev, linkedThreadId: created.id } : prev));
+      router.push(`/messages?thread=${encodeURIComponent(created.id)}`);
+    } else {
+      router.push("/messages");
+    }
+  };
+
+  const handleSendQuestionsToChat = async () => {
+    const openDims = brief.items
+      .filter((i) => i.blocking && i.status !== "confirmed" && !i.outOfScope)
+      .map((i) => i.dimension);
+    if (openDims.length === 0) {
+      showToast("No open questions left", "info");
+      return;
+    }
+    const thread = linkedThread ?? (await openBriefChat(brief));
+    if (!thread) {
+      showToast("Could not open chat", "error");
+      return;
+    }
+    await sendThreadMessage(thread.id, {
+      text: `Please clarify ${openDims.length} open ${openDims.length === 1 ? "question" : "questions"} on "${brief.title}".`,
+      senderRole: "doer",
+      questionsCard: {
+        briefId: brief.id,
+        briefTitle: brief.title,
+        openCount: openDims.length,
+        questions: openDims,
+      },
+    });
+    showToast("Questions sent to chat", "success");
+    router.push(`/messages?thread=${encodeURIComponent(thread.id)}`);
+  };
 
   const handleSaveTitle = () => {
     const cleaned = titleDraft.trim();
@@ -291,6 +384,7 @@ function WorkspaceInner() {
   const handleGiverSaveAnswers = (
     answers: Record<string, { value: string; notSure?: boolean }>
   ) => {
+    const answeredCount = Object.keys(answers).length;
     const nextItems = brief.items.map((item) => {
       const ans = answers[item.id];
       if (!ans) return item;
@@ -324,13 +418,25 @@ function WorkspaceInner() {
       brief.replies.map((r) => r.text).join("\n"),
       brief.conflicts
     );
+    const nextOpen = countBlockingOpen(nextItems);
     persist({
       ...brief,
       items: nextItems,
       conflicts: nextConflicts,
-      handoffStage:
-        countBlockingOpen(nextItems) === 0 ? "aligned" : "answers_sent",
+      handoffStage: nextOpen === 0 ? "aligned" : "answers_sent",
     });
+
+    if (linkedThread && answeredCount > 0) {
+      void sendThreadMessage(linkedThread.id, {
+        text: `Updated ${answeredCount} ${answeredCount === 1 ? "answer" : "answers"} on "${brief.title}" (${nextOpen} open remaining).`,
+        senderRole: "giver",
+        linkedBrief: {
+          id: brief.id,
+          title: brief.title,
+          openCount: nextOpen,
+        },
+      });
+    }
     showToast("Saved", "success");
   };
 
@@ -386,9 +492,7 @@ function WorkspaceInner() {
       });
 
       showToast(
-        updatedCount === 0
-          ? "Reply saved"
-          : `${updatedCount} updated`,
+        updatedCount === 0 ? "Reply saved" : `${updatedCount} updated`,
         updatedCount > 0 ? "success" : "info"
       );
       return true;
@@ -555,22 +659,47 @@ function WorkspaceInner() {
             </Select>
             <span className="hidden sm:inline text-[var(--label-3)]" aria-hidden="true">·</span>
             <ProgressIndicator openCount={openCount} />
-            <span className="hidden sm:inline text-[var(--label-3)]" aria-hidden="true">·</span>
-            <span className="text-[var(--label-3)]">
-              {brief.analyzedBy === "gemini" ? "Gemini 2.5 Flash" : "Offline demo"}
-            </span>
+            {linkedOrder && (
+              <>
+                <span className="hidden sm:inline text-[var(--label-3)]" aria-hidden="true">·</span>
+                <span className="font-medium text-[var(--accent)]">
+                  {linkedOrder.statusLabel}
+                </span>
+              </>
+            )}
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={() => setMatchOpen(true)}
-          >
-            <Compass className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
-            <span>Match Talent</span>
-          </Button>
+          {!isGiver ? (
+            <Button size="sm" variant="secondary" onClick={() => void handleOpenChat()}>
+              <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Message Client</span>
+            </Button>
+          ) : (
+            <>
+              {!linkedOrder && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => setMatchOpen(true)}
+                >
+                  <Compass className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
+                  <span>Hire Talent</span>
+                </Button>
+              )}
+              {(linkedOrder || linkedThread) && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => void handleOpenChat()}
+                >
+                  <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Message Doer</span>
+                </Button>
+              )}
+            </>
+          )}
 
           <div ref={menuRef} className="relative">
             <Button
@@ -602,6 +731,34 @@ function WorkspaceInner() {
                   <Send className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
                   {isGiver ? "Share Answers Link" : "Send Questions Link"}
                 </button>
+                {!isGiver && openCount > 0 && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      void handleSendQuestionsToChat();
+                    }}
+                    className="w-full min-h-[36px] px-3 rounded-[9px] text-[13px] font-medium text-[var(--label)] hover:bg-[var(--separator)] inline-flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <HelpCircle className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
+                    Send Questions to Chat
+                  </button>
+                )}
+                {!isGiver && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setReplyOpen(true);
+                    }}
+                    className="w-full min-h-[36px] px-3 rounded-[9px] text-[13px] text-[var(--label)] hover:bg-[var(--separator)] inline-flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <Reply className="w-3.5 h-3.5 text-[var(--label-2)]" aria-hidden="true" />
+                    Add Client Reply
+                  </button>
+                )}
 
                 <div className="my-1 border-t border-[var(--separator)]" />
 
@@ -672,26 +829,133 @@ function WorkspaceInner() {
             )}
           </div>
 
-          {isGiver ? (
+          {!isGiver ? (
+            !linkedOrder ? (
+              <Button size="sm" variant="primary" onClick={() => setStartOpen(true)}>
+                <Briefcase className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Start Project</span>
+              </Button>
+            ) : linkedOrder.status === "active" ? (
+              <Button size="sm" variant="primary" onClick={() => setSubmitOpen(true)}>
+                <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Submit Delivery</span>
+              </Button>
+            ) : linkedOrder.status === "proposed" ? (
+              <Button size="sm" variant="primary" onClick={() => void handleOpenChat()}>
+                <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Open Proposal</span>
+              </Button>
+            ) : linkedOrder.status === "review" ? (
+              <Button size="sm" variant="primary" onClick={() => setSubmitOpen(true)}>
+                <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Update Delivery</span>
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={() => setWorkspaceTab("work")}
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Completed</span>
+              </Button>
+            )
+          ) : linkedOrder?.status === "proposed" ? (
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={async () => {
+                const ok = await updateOrderStatus(linkedOrder.id, "accept_proposal");
+                if (ok) {
+                  setWorkspaceTab("work");
+                  showToast("Proposal accepted", "success");
+                }
+              }}
+            >
+              <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Accept Proposal (${linkedOrder.price})</span>
+            </Button>
+          ) : linkedOrder?.status === "review" ? (
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={() => setWorkspaceTab("work")}
+            >
+              <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Review Delivery</span>
+            </Button>
+          ) : (
             <Button size="sm" variant="primary" onClick={() => setShareOpen(true)}>
               <Send className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Share Answers</span>
-            </Button>
-          ) : (
-            <Button size="sm" variant="primary" onClick={() => setReplyOpen(true)}>
-              <Reply className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Add Reply</span>
             </Button>
           )}
         </div>
       </header>
 
-      <ConflictBanner
-        conflicts={brief.conflicts}
-        onSelectQuote={handleSelectConflictQuote}
-      />
+      {linkedOrder && (
+        <div className="flex items-center">
+          <SegmentedControl<WorkspaceTab>
+            ariaLabel="Workspace view"
+            value={workspaceTab}
+            onChange={setWorkspaceTab}
+            options={[
+              { value: "brief", label: "Brief & Quotes" },
+              {
+                value: "work",
+                label: `Work & Deliverables (${doneMilestones}/${totalMilestones})`,
+              },
+            ]}
+          />
+        </div>
+      )}
 
-      {isGiver ? (
+      {workspaceTab === "brief" && (
+        <ConflictBanner
+          conflicts={brief.conflicts}
+          onSelectQuote={handleSelectConflictQuote}
+        />
+      )}
+
+      {workspaceTab === "work" && linkedOrder ? (
+        <WorkExecutionPane
+          brief={brief}
+          order={linkedOrder}
+          role={effectiveRole}
+          onToggleMilestone={async (milestoneId) => {
+            await updateOrderStatus(linkedOrder.id, "toggle_milestone", {
+              milestoneId,
+            });
+          }}
+          onAddMilestone={async (milestoneTitle) => {
+            await updateOrderStatus(linkedOrder.id, "add_milestone", {
+              milestoneTitle,
+            });
+          }}
+          onRemoveMilestone={async (milestoneId) => {
+            await updateOrderStatus(linkedOrder.id, "remove_milestone", {
+              milestoneId,
+            });
+          }}
+          onSendQuestions={handleSendQuestionsToChat}
+          onOpenSubmitDelivery={() => setSubmitOpen(true)}
+          onAcceptProposal={async () => {
+            const ok = await updateOrderStatus(linkedOrder.id, "accept_proposal");
+            if (ok) showToast("Proposal accepted", "success");
+          }}
+          onApprove={async () => {
+            const ok = await updateOrderStatus(linkedOrder.id, "approve");
+            if (ok) showToast("Order approved", "success");
+          }}
+          onRequestRevision={async (note) => {
+            const ok = await updateOrderStatus(linkedOrder.id, "request_revision", {
+              note,
+            });
+            if (ok) showToast("Revision requested", "info");
+          }}
+          onOpenChat={() => void handleOpenChat()}
+        />
+      ) : isGiver ? (
         <GiverWorkspaceView
           brief={brief}
           onSaveAnswers={handleGiverSaveAnswers}
@@ -777,6 +1041,55 @@ function WorkspaceInner() {
         onClose={() => setMatchOpen(false)}
         brief={brief}
       />
+
+      <StartProjectSheet
+        open={startOpen}
+        onClose={() => setStartOpen(false)}
+        brief={brief}
+        onSendQuestions={handleSendQuestionsToChat}
+        onConfirm={async ({ mode, title, price, deliveryDays, milestones }) => {
+          const res = await startProjectFromBrief({
+            mode,
+            briefId: brief.id,
+            title,
+            price,
+            deliveryDays,
+            milestones,
+          });
+          if (!res) {
+            showToast("Could not start project", "error");
+            return;
+          }
+          if (res.brief) setBrief(res.brief);
+          if (mode === "start_now") {
+            setWorkspaceTab("work");
+            showToast(`Started ${res.order.code}`, "success");
+          } else {
+            showToast("Proposal sent to client", "success");
+            if (res.thread) {
+              router.push(`/messages?thread=${encodeURIComponent(res.thread.id)}`);
+            }
+          }
+        }}
+      />
+
+      {linkedOrder && (
+        <SubmitDeliverySheet
+          open={submitOpen}
+          onClose={() => setSubmitOpen(false)}
+          orderCode={linkedOrder.code}
+          onSubmit={async (note, attachments) => {
+            const ok = await updateOrderStatus(linkedOrder.id, "submit_delivery", {
+              note,
+              deliveryAttachments: attachments,
+            });
+            if (ok) {
+              setWorkspaceTab("work");
+              showToast("Delivery submitted", "success");
+            }
+          }}
+        />
+      )}
 
       <Sheet
         open={clearOpen}

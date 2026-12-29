@@ -84,6 +84,10 @@ export interface Brief {
   handoffStage?: HandoffStage;
   supersededQuotes?: Record<string, SupersededQuote>;
   shareHistory?: ShareHistoryEntry[];
+  linkedOrderId?: string;
+  linkedThreadId?: string;
+  clientName?: string;
+  doerName?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -289,6 +293,10 @@ export const BriefSchema = z.object({
   handoffStage: HandoffStageSchema.optional(),
   supersededQuotes: z.record(z.string(), SupersededQuoteSchema).optional(),
   shareHistory: z.array(ShareHistoryEntrySchema).optional(),
+  linkedOrderId: z.string().optional(),
+  linkedThreadId: z.string().optional(),
+  clientName: z.string().optional(),
+  doerName: z.string().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -433,8 +441,35 @@ export interface ServiceItem {
   tiers: Record<TierKey, ServiceTier>;
 }
 
-export const ORDER_STATUSES = ["active", "review", "completed", "draft"] as const;
+export const ORDER_STATUSES = [
+  "proposed",
+  "active",
+  "review",
+  "completed",
+  "draft",
+] as const;
 export type OrderStatus = (typeof ORDER_STATUSES)[number];
+
+export interface ChatAttachment {
+  name: string;
+  size: string;
+  url?: string;
+  mimeType?: string;
+}
+
+export interface OrderMilestone {
+  id: string;
+  title: string;
+  done: boolean;
+  sourceDimension?: string;
+}
+
+export interface OrderDelivery {
+  id: string;
+  note: string;
+  attachments: ChatAttachment[];
+  submittedAt: string;
+}
 
 export interface MarketplaceOrder {
   id: string;
@@ -443,6 +478,8 @@ export interface MarketplaceOrder {
   title: string;
   sellerName: string;
   sellerAvatar: string;
+  clientName?: string;
+  clientAvatar?: string;
   image: string;
   tierLabel: string;
   status: OrderStatus;
@@ -454,6 +491,9 @@ export interface MarketplaceOrder {
   briefTitle?: string;
   briefGoals?: string;
   attachments?: string[];
+  milestones?: OrderMilestone[];
+  deliveries?: OrderDelivery[];
+  revisionNote?: string;
   createdAt?: string;
 }
 
@@ -462,8 +502,10 @@ export interface ChatOffer {
   title: string;
   price: number;
   deliveryDays: number;
+  status?: "pending" | "accepted" | "declined";
   accepted?: boolean;
   orderId?: string;
+  briefId?: string;
 }
 
 export interface ChatLinkedBrief {
@@ -472,26 +514,50 @@ export interface ChatLinkedBrief {
   openCount: number;
 }
 
+export interface ChatDeliveryCard {
+  id: string;
+  orderId: string;
+  orderCode: string;
+  note: string;
+  attachments: ChatAttachment[];
+}
+
+export interface ChatQuestionsCard {
+  briefId: string;
+  briefTitle: string;
+  openCount: number;
+  questions: string[];
+}
+
 export interface ChatMessage {
   id: string;
   sender: "me" | "them";
+  senderRole?: UserRole;
+  senderName?: string;
   text: string;
   time: string;
-  attachment?: { name: string; size: string };
+  attachment?: ChatAttachment;
   offer?: ChatOffer;
   linkedBrief?: ChatLinkedBrief;
+  delivery?: ChatDeliveryCard;
+  questionsCard?: ChatQuestionsCard;
 }
 
 export interface ConversationThread {
   id: string;
   name: string;
   avatar: string;
+  clientName?: string;
+  clientAvatar?: string;
   statusText: string;
   lastTimestamp: string;
   preview: string;
   unread: boolean;
+  unreadBy?: UserRole | "both" | null;
+  isSpecialist?: boolean;
   orderId?: string;
   serviceId?: string;
+  briefId?: string;
   messages: ChatMessage[];
 }
 
@@ -501,43 +567,140 @@ export interface TalentMatch {
   reasons: string[];
 }
 
+export function buildMilestonesFromBrief(brief: Brief): OrderMilestone[] {
+  const priorityDims = [
+    "Goal",
+    "Deliverables",
+    "Pages",
+    "Core Features",
+    "Payments",
+    "Login/Accounts",
+    "Accounts",
+    "Platforms",
+    "Format",
+  ];
+  const milestones: OrderMilestone[] = [];
+  const used = new Set<string>();
+
+  for (const dim of priorityDims) {
+    const match = brief.items.find(
+      (i) =>
+        i.dimension.toLowerCase() === dim.toLowerCase() &&
+        i.status === "confirmed" &&
+        !i.outOfScope &&
+        !used.has(i.id)
+    );
+    if (match && milestones.length < 4) {
+      used.add(match.id);
+      milestones.push({
+        id: `ms-${match.id}`,
+        title: `${match.dimension}: ${match.value}`,
+        done: false,
+        sourceDimension: match.dimension,
+      });
+    }
+  }
+
+  if (milestones.length === 0) {
+    milestones.push({
+      id: "ms-kickoff",
+      title: `Kickoff scope & plan for ${brief.title}`,
+      done: false,
+    });
+  }
+
+  const openCount = countBlockingOpen(brief.items);
+  if (openCount > 0) {
+    milestones.push({
+      id: "ms-open-questions",
+      title: `Confirm ${openCount} remaining open ${openCount === 1 ? "question" : "questions"}`,
+      done: false,
+    });
+  }
+
+  milestones.push({
+    id: "ms-final-qa",
+    title: "Final QA against brief & handoff",
+    done: false,
+  });
+
+  return milestones;
+}
+
 // --- Marketplace Zod Schemas ---
 
+export const ChatAttachmentSchema = z.object({
+  name: z.string().min(1).max(200),
+  size: z.string().min(1).max(40),
+  url: z.string().max(2_000_000).optional(),
+  mimeType: z.string().max(120).optional(),
+});
+
+export const OrderMilestoneSchema = z.object({
+  id: z.string().min(1).max(120),
+  title: z.string().trim().min(1).max(220),
+  done: z.boolean(),
+  sourceDimension: z.string().max(80).optional(),
+});
+
 export const CreateOrderRequestSchema = z.object({
-  serviceId: z.string().min(1),
-  tierKey: z.enum(TIER_KEYS),
+  mode: z.enum(["checkout", "start_now", "send_proposal"]).optional(),
+  serviceId: z.string().min(1).optional(),
+  tierKey: z.enum(TIER_KEYS).optional(),
   title: z.string().trim().min(2).max(160),
+  price: z.number().positive().max(1_000_000).optional(),
+  deliveryDays: z.number().int().min(1).max(365).optional(),
+  sellerName: z.string().trim().min(1).max(120).optional(),
+  clientName: z.string().trim().min(1).max(120).optional(),
   briefId: z.string().optional(),
   briefTitle: z.string().optional(),
   briefGoals: z.string().max(4000).optional(),
+  milestones: z.array(OrderMilestoneSchema).max(20).optional(),
   attachments: z.array(z.string().max(200)).max(20).optional(),
   asDraft: z.boolean().optional(),
 });
 
 export const UpdateOrderRequestSchema = z.object({
-  action: z.enum(["approve", "request_revision", "update_draft"]),
-  note: z.string().max(1000).optional(),
+  action: z.enum([
+    "accept_proposal",
+    "toggle_milestone",
+    "add_milestone",
+    "remove_milestone",
+    "submit_delivery",
+    "approve",
+    "request_revision",
+    "update_draft",
+  ]),
+  milestoneId: z.string().max(120).optional(),
+  milestoneTitle: z.string().trim().min(1).max(220).optional(),
+  note: z.string().max(2000).optional(),
   title: z.string().trim().min(2).max(160).optional(),
   briefGoals: z.string().max(4000).optional(),
+  deliveryAttachments: z.array(ChatAttachmentSchema).max(10).optional(),
 });
 
 export const CreateThreadRequestSchema = z.object({
   sellerName: z.string().trim().min(1),
   sellerAvatar: z.string().optional(),
+  clientName: z.string().trim().min(1).max(120).optional(),
   serviceId: z.string().optional(),
+  briefId: z.string().optional(),
+  isSpecialist: z.boolean().optional(),
+  senderRole: UserRoleSchema.optional(),
   initialMessage: z.string().max(2000).optional(),
 });
 
 export const AppendMessageRequestSchema = z.object({
-  text: z.string().trim().min(1).max(4000),
-  attachment: z
-    .object({ name: z.string().min(1).max(200), size: z.string().min(1).max(40) })
-    .optional(),
+  text: z.string().max(4000).optional(),
+  senderRole: UserRoleSchema.optional(),
+  senderName: z.string().trim().min(1).max(120).optional(),
+  attachment: ChatAttachmentSchema.optional(),
   offer: z
     .object({
       title: z.string().trim().min(2).max(140),
-      price: z.number().positive().max(1000000),
+      price: z.number().positive().max(1_000_000),
       deliveryDays: z.number().int().min(1).max(365),
+      briefId: z.string().optional(),
     })
     .optional(),
   linkedBrief: z
@@ -547,10 +710,29 @@ export const AppendMessageRequestSchema = z.object({
       openCount: z.number().int().min(0),
     })
     .optional(),
+  delivery: z
+    .object({
+      id: z.string().min(1),
+      orderId: z.string().min(1),
+      orderCode: z.string().min(1),
+      note: z.string().max(2000),
+      attachments: z.array(ChatAttachmentSchema).max(10),
+    })
+    .optional(),
+  questionsCard: z
+    .object({
+      briefId: z.string().min(1),
+      briefTitle: z.string().min(1).max(160),
+      openCount: z.number().int().min(0),
+      questions: z.array(z.string().max(120)).max(20),
+    })
+    .optional(),
 });
 
 export const AcceptOfferRequestSchema = z.object({
   messageId: z.string().min(1),
+  action: z.enum(["accept", "decline"]).optional(),
+  responderRole: UserRoleSchema.optional(),
 });
 
 export const ShareCreateRequestSchema = z.object({

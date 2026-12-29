@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { UpdateOrderRequestSchema } from "@/lib/types";
-import { dbListThreads, dbUpdateOrder } from "@/lib/serverDb";
+import { dbUpdateOrder } from "@/lib/serverDb";
 
 export async function PATCH(
   request: NextRequest,
@@ -22,13 +22,10 @@ export async function PATCH(
     );
   }
 
-  const order = dbUpdateOrder(id, parsed.data);
-  if (!order) {
+  const result = dbUpdateOrder(id, parsed.data);
+  if (!result) {
     return NextResponse.json({ error: "Order not found." }, { status: 404 });
   }
 
-  return NextResponse.json({
-    order,
-    threads: parsed.data.action === "request_revision" ? dbListThreads() : undefined,
-  });
+  return NextResponse.json(result);
 }

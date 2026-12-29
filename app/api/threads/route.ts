@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { CreateThreadRequestSchema } from "@/lib/types";
-import { dbEnsureThreadForSeller, dbListThreads } from "@/lib/serverDb";
+import {
+  dbEnsureThreadForSeller,
+  dbGetBrief,
+  dbListThreads,
+} from "@/lib/serverDb";
 
 export async function GET() {
   return NextResponse.json({ threads: dbListThreads() });
@@ -23,5 +27,6 @@ export async function POST(request: NextRequest) {
   }
 
   const thread = dbEnsureThreadForSeller(parsed.data);
-  return NextResponse.json({ thread }, { status: 201 });
+  const brief = parsed.data.briefId ? dbGetBrief(parsed.data.briefId) : undefined;
+  return NextResponse.json({ thread, brief }, { status: 201 });
 }

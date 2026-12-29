@@ -25,9 +25,13 @@ import { SEED_ORDERS, SEED_SERVICES, SEED_THREADS } from "@/lib/marketplaceSeed"
 import type {
   AppSettings,
   Brief,
+  ChatAttachment,
+  ChatDeliveryCard,
   ChatLinkedBrief,
+  ChatQuestionsCard,
   ConversationThread,
   MarketplaceOrder,
+  OrderMilestone,
   ServiceItem,
   ThemeMode,
   TierKey,
@@ -41,6 +45,16 @@ import {
 } from "@/components/ui/Toast";
 
 const BOOKMARKS_KEY = "briefready.bookmarks.v1";
+
+export type OrderUpdateAction =
+  | "accept_proposal"
+  | "toggle_milestone"
+  | "add_milestone"
+  | "remove_milestone"
+  | "submit_delivery"
+  | "approve"
+  | "request_revision"
+  | "update_draft";
 
 interface AppContextValue {
   session: UserSession | null;
@@ -59,7 +73,6 @@ interface AppContextValue {
     tone?: "info" | "success" | "warning" | "error",
     action?: ToastAction
   ) => void;
-  // Data layer
   briefs: Brief[];
   services: ServiceItem[];
   orders: MarketplaceOrder[];
@@ -83,31 +96,63 @@ interface AppContextValue {
     attachments?: string[];
     asDraft?: boolean;
   }) => Promise<MarketplaceOrder | null>;
+  startProjectFromBrief: (input: {
+    mode: "start_now" | "send_proposal";
+    briefId: string;
+    title: string;
+    price: number;
+    deliveryDays: number;
+    milestones?: OrderMilestone[];
+  }) => Promise<{ order: MarketplaceOrder; thread?: ConversationThread; brief?: Brief } | null>;
   updateOrderStatus: (
     orderId: string,
-    action: "approve" | "request_revision" | "update_draft",
-    patch?: { note?: string; title?: string; briefGoals?: string }
+    action: OrderUpdateAction,
+    patch?: {
+      milestoneId?: string;
+      milestoneTitle?: string;
+      note?: string;
+      title?: string;
+      briefGoals?: string;
+      deliveryAttachments?: ChatAttachment[];
+    }
   ) => Promise<MarketplaceOrder | null>;
   sendThreadMessage: (
     threadId: string,
     input: {
-      text: string;
-      attachment?: { name: string; size: string };
-      offer?: { title: string; price: number; deliveryDays: number };
+      text?: string;
+      senderRole?: UserRole;
+      senderName?: string;
+      attachment?: ChatAttachment;
+      offer?: { title: string; price: number; deliveryDays: number; briefId?: string };
       linkedBrief?: ChatLinkedBrief;
+      delivery?: ChatDeliveryCard;
+      questionsCard?: ChatQuestionsCard;
     }
   ) => Promise<ConversationThread | null>;
-  markThreadRead: (threadId: string) => Promise<void>;
+  markThreadRead: (threadId: string, readerRole?: UserRole) => Promise<void>;
+  respondToOffer: (
+    threadId: string,
+    messageId: string,
+    action: "accept" | "decline"
+  ) => Promise<{ thread: ConversationThread; order?: MarketplaceOrder } | null>;
   acceptCustomOffer: (
     threadId: string,
     messageId: string
   ) => Promise<MarketplaceOrder | null>;
+  triggerSpecialistReply: (threadId: string) => Promise<ConversationThread | null>;
   openSellerChat: (input: {
     sellerName: string;
     sellerAvatar?: string;
+    clientName?: string;
     serviceId?: string;
+    briefId?: string;
+    isSpecialist?: boolean;
     initialMessage?: string;
   }) => Promise<ConversationThread | null>;
+  openBriefChat: (
+    brief: Brief,
+    initialMessage?: string
+  ) => Promise<ConversationThread | null>;
   resetEverything: () => Promise<void>;
 }
 
@@ -157,6 +202,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [bookmarks, setBookmarks] = useState<string[]>([]);
   const [commandOpen, setCommandOpen] = useState(false);
 
+  const role: UserRole = session?.role ?? "doer";
+
   const refreshData = useCallback(async () => {
     try {
       const [bRes, sRes, oRes, tRes] = await Promise.all([
@@ -182,7 +229,31 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (Array.isArray(data.threads)) setThreads(data.threads);
       }
     } catch {
-      // Fallback already populated from localStorage & seeds
+      // Fallback already populated
+    }
+  }, []);
+
+  const refreshLive = useCallback(async () => {
+    try {
+      const [bRes, oRes, tRes] = await Promise.all([
+        fetch("/api/briefs", { cache: "no-store" }),
+        fetch("/api/orders", { cache: "no-store" }),
+        fetch("/api/threads", { cache: "no-store" }),
+      ]);
+      if (bRes.ok) {
+        const data = (await bRes.json()) as { briefs?: Brief[] };
+        if (Array.isArray(data.briefs)) setBriefs(data.briefs);
+      }
+      if (oRes.ok) {
+        const data = (await oRes.json()) as { orders?: MarketplaceOrder[] };
+        if (Array.isArray(data.orders)) setOrders(data.orders);
+      }
+      if (tRes.ok) {
+        const data = (await tRes.json()) as { threads?: ConversationThread[] };
+        if (Array.isArray(data.threads)) setThreads(data.threads);
+      }
+    } catch {
+      // Ignore transient poll errors
     }
   }, []);
 
@@ -204,6 +275,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => window.cancelAnimationFrame(id);
   }, [refreshData]);
 
+  // Lightweight live sync across tabs & windows
+  useEffect(() => {
+    const onFocus = () => {
+      void refreshLive();
+    };
+    window.addEventListener("focus", onFocus);
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void refreshLive();
+      }
+    }, 3500);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      window.clearInterval(interval);
+    };
+  }, [refreshLive]);
+
   // Global Cmd/Ctrl+K shortcut for Command Palette
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -221,15 +309,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setSessionState(next);
   }, []);
 
-  const setRole = useCallback((role: UserRole) => {
-    const updated = updateUserRole(role);
-    if (updated) {
-      setSessionState(updated);
-    }
+  const setRole = useCallback((nextRole: UserRole) => {
+    const updated = updateUserRole(nextRole) ?? createGuestSession(nextRole);
+    setSessionState(updated);
   }, []);
 
-  const continueAsGuest = useCallback((role: UserRole = "doer") => {
-    const guest = createGuestSession(role);
+  const continueAsGuest = useCallback((nextRole: UserRole = "doer") => {
+    const guest = createGuestSession(nextRole);
     setSessionState(guest);
     return guest;
   }, []);
@@ -305,13 +391,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }).catch(() => {});
   }, []);
 
-  const restoreBrief = useCallback((brief: Brief, index: number) => {
+  const restoreBrief = useCallback((brief: Brief) => {
     restoreDeletedBrief(brief);
     setBriefs((prev) => {
       if (prev.some((b) => b.id === brief.id)) return prev;
-      const next = [...prev];
-      next.splice(Math.min(index, next.length), 0, brief);
-      return next;
+      return [brief, ...prev];
     });
     void fetch("/api/briefs", {
       method: "POST",
@@ -330,6 +414,31 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
+  const mergeThread = useCallback((thread: ConversationThread) => {
+    setThreads((prev) => {
+      const idx = prev.findIndex((t) => t.id === thread.id);
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = thread;
+        return next;
+      }
+      return [thread, ...prev];
+    });
+  }, []);
+
+  const mergeBrief = useCallback((brief: Brief) => {
+    saveLocalBrief(brief);
+    setBriefs((prev) => {
+      const idx = prev.findIndex((b) => b.id === brief.id);
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = brief;
+        return next;
+      }
+      return [brief, ...prev];
+    });
+  }, []);
+
   const placeOrder = useCallback(
     async (input: {
       serviceId: string;
@@ -345,38 +454,85 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const res = await fetch("/api/orders", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(input),
+          body: JSON.stringify({
+            mode: "checkout",
+            clientName: session?.name || "Client",
+            ...input,
+          }),
         });
         if (!res.ok) return null;
         const data = (await res.json()) as {
           order: MarketplaceOrder;
           thread?: ConversationThread;
+          brief?: Brief;
         };
         setOrders((prev) => [data.order, ...prev]);
-        if (data.thread) {
-          setThreads((prev) => {
-            const idx = prev.findIndex((t) => t.id === data.thread!.id);
-            if (idx >= 0) {
-              const next = [...prev];
-              next[idx] = data.thread!;
-              return next;
-            }
-            return [data.thread!, ...prev];
-          });
-        }
+        if (data.thread) mergeThread(data.thread);
+        if (data.brief) mergeBrief(data.brief);
         return data.order;
       } catch {
         return null;
       }
     },
-    []
+    [session, mergeThread, mergeBrief]
+  );
+
+  const startProjectFromBrief = useCallback(
+    async (input: {
+      mode: "start_now" | "send_proposal";
+      briefId: string;
+      title: string;
+      price: number;
+      deliveryDays: number;
+      milestones?: OrderMilestone[];
+    }): Promise<{
+      order: MarketplaceOrder;
+      thread?: ConversationThread;
+      brief?: Brief;
+    } | null> => {
+      try {
+        const res = await fetch("/api/orders", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            mode: input.mode,
+            briefId: input.briefId,
+            title: input.title,
+            price: input.price,
+            deliveryDays: input.deliveryDays,
+            milestones: input.milestones,
+            sellerName: session?.isGuest ? "Assigned Doer" : session?.name || "Assigned Doer",
+          }),
+        });
+        if (!res.ok) return null;
+        const data = (await res.json()) as {
+          order: MarketplaceOrder;
+          thread?: ConversationThread;
+          brief?: Brief;
+        };
+        setOrders((prev) => [data.order, ...prev]);
+        if (data.thread) mergeThread(data.thread);
+        if (data.brief) mergeBrief(data.brief);
+        return data;
+      } catch {
+        return null;
+      }
+    },
+    [session, mergeThread, mergeBrief]
   );
 
   const updateOrderStatus = useCallback(
     async (
       orderId: string,
-      action: "approve" | "request_revision" | "update_draft",
-      patch?: { note?: string; title?: string; briefGoals?: string }
+      action: OrderUpdateAction,
+      patch?: {
+        milestoneId?: string;
+        milestoneTitle?: string;
+        note?: string;
+        title?: string;
+        briefGoals?: string;
+        deliveryAttachments?: ChatAttachment[];
+      }
     ): Promise<MarketplaceOrder | null> => {
       try {
         const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}`, {
@@ -407,112 +563,205 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     async (
       threadId: string,
       input: {
-        text: string;
-        attachment?: { name: string; size: string };
-        offer?: { title: string; price: number; deliveryDays: number };
+        text?: string;
+        senderRole?: UserRole;
+        senderName?: string;
+        attachment?: ChatAttachment;
+        offer?: { title: string; price: number; deliveryDays: number; briefId?: string };
         linkedBrief?: ChatLinkedBrief;
+        delivery?: ChatDeliveryCard;
+        questionsCard?: ChatQuestionsCard;
       }
     ): Promise<ConversationThread | null> => {
       try {
+        const effectiveRole = input.senderRole ?? role;
         const res = await fetch(
           `/api/threads/${encodeURIComponent(threadId)}/messages`,
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(input),
+            body: JSON.stringify({
+              ...input,
+              senderRole: effectiveRole,
+              senderName:
+                input.senderName ??
+                (session?.isGuest ? undefined : session?.name),
+            }),
           }
         );
         if (!res.ok) return null;
         const data = (await res.json()) as { thread: ConversationThread };
-        setThreads((prev) =>
-          prev.map((t) => (t.id === data.thread.id ? data.thread : t))
-        );
+        mergeThread(data.thread);
         return data.thread;
       } catch {
         return null;
       }
     },
-    []
+    [role, session, mergeThread]
   );
 
-  const markThreadRead = useCallback(async (threadId: string) => {
-    setThreads((prev) =>
-      prev.map((t) => (t.id === threadId ? { ...t, unread: false } : t))
-    );
-    try {
-      await fetch(`/api/threads/${encodeURIComponent(threadId)}/messages`, {
-        method: "PATCH",
-      });
-    } catch {
-      // ignore
-    }
-  }, []);
+  const markThreadRead = useCallback(
+    async (threadId: string, readerRole?: UserRole) => {
+      const targetRole = readerRole ?? role;
+      setThreads((prev) =>
+        prev.map((t) => {
+          if (t.id !== threadId) return t;
+          if (!t.unreadBy || t.unreadBy === targetRole || t.unreadBy === "both") {
+            return { ...t, unread: false, unreadBy: null };
+          }
+          return t;
+        })
+      );
+      try {
+        await fetch(
+          `/api/threads/${encodeURIComponent(threadId)}/messages?role=${encodeURIComponent(targetRole)}`,
+          { method: "PATCH" }
+        );
+      } catch {
+        // ignore
+      }
+    },
+    [role]
+  );
 
-  const acceptCustomOffer = useCallback(
+  const respondToOffer = useCallback(
     async (
       threadId: string,
-      messageId: string
-    ): Promise<MarketplaceOrder | null> => {
+      messageId: string,
+      action: "accept" | "decline"
+    ): Promise<{ thread: ConversationThread; order?: MarketplaceOrder } | null> => {
       try {
         const res = await fetch(
           `/api/threads/${encodeURIComponent(threadId)}/accept-offer`,
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ messageId }),
+            body: JSON.stringify({ messageId, action, responderRole: role }),
           }
         );
         if (!res.ok) return null;
         const data = (await res.json()) as {
           thread: ConversationThread;
-          order: MarketplaceOrder;
+          order?: MarketplaceOrder;
+          brief?: Brief;
         };
-        setThreads((prev) =>
-          prev.map((t) => (t.id === data.thread.id ? data.thread : t))
-        );
-        setOrders((prev) =>
-          prev.some((o) => o.id === data.order.id)
-            ? prev
-            : [data.order, ...prev]
-        );
-        return data.order;
+        mergeThread(data.thread);
+        if (data.order) {
+          setOrders((prev) => {
+            const idx = prev.findIndex((o) => o.id === data.order!.id);
+            if (idx >= 0) {
+              const next = [...prev];
+              next[idx] = data.order!;
+              return next;
+            }
+            return [data.order!, ...prev];
+          });
+        }
+        if (data.brief) mergeBrief(data.brief);
+        return data;
       } catch {
         return null;
       }
     },
-    []
+    [role, mergeThread, mergeBrief]
+  );
+
+  const acceptCustomOffer = useCallback(
+    async (
+      threadId: string,
+      messageId: string
+    ): Promise<MarketplaceOrder | null> => {
+      const res = await respondToOffer(threadId, messageId, "accept");
+      return res?.order ?? null;
+    },
+    [respondToOffer]
+  );
+
+  const triggerSpecialistReply = useCallback(
+    async (threadId: string): Promise<ConversationThread | null> => {
+      try {
+        const headers: Record<string, string> = {
+          "Content-Type": "application/json",
+        };
+        if (settings.geminiApiKey?.trim()) {
+          headers["x-gemini-key"] = settings.geminiApiKey.trim();
+        }
+        const res = await fetch(
+          `/api/threads/${encodeURIComponent(threadId)}/reply`,
+          {
+            method: "POST",
+            headers,
+          }
+        );
+        if (!res.ok) return null;
+        const data = (await res.json()) as { thread: ConversationThread };
+        mergeThread(data.thread);
+        return data.thread;
+      } catch {
+        return null;
+      }
+    },
+    [settings.geminiApiKey, mergeThread]
   );
 
   const openSellerChat = useCallback(
     async (input: {
       sellerName: string;
       sellerAvatar?: string;
+      clientName?: string;
       serviceId?: string;
+      briefId?: string;
+      isSpecialist?: boolean;
       initialMessage?: string;
     }): Promise<ConversationThread | null> => {
       try {
         const res = await fetch("/api/threads", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(input),
+          body: JSON.stringify({
+            ...input,
+            senderRole: role,
+          }),
         });
         if (!res.ok) return null;
-        const data = (await res.json()) as { thread: ConversationThread };
-        setThreads((prev) => {
-          const idx = prev.findIndex((t) => t.id === data.thread.id);
-          if (idx >= 0) {
-            const next = [...prev];
-            next[idx] = data.thread;
-            return next;
-          }
-          return [data.thread, ...prev];
-        });
+        const data = (await res.json()) as {
+          thread: ConversationThread;
+          brief?: Brief;
+        };
+        mergeThread(data.thread);
+        if (data.brief) mergeBrief(data.brief);
         return data.thread;
       } catch {
         return null;
       }
     },
-    []
+    [role, mergeThread, mergeBrief]
+  );
+
+  const openBriefChat = useCallback(
+    async (
+      brief: Brief,
+      initialMessage?: string
+    ): Promise<ConversationThread | null> => {
+      return openSellerChat({
+        sellerName:
+          role === "doer"
+            ? session?.isGuest
+              ? "Assigned Doer"
+              : session?.name || "Assigned Doer"
+            : brief.doerName || "Assigned Doer",
+        clientName:
+          role === "giver"
+            ? session?.isGuest
+              ? "Client"
+              : session?.name || "Client"
+            : brief.clientName || "Client",
+        briefId: brief.id,
+        isSpecialist: false,
+        initialMessage,
+      });
+    },
+    [openSellerChat, role, session?.isGuest, session?.name]
   );
 
   const resetEverything = useCallback(async () => {
@@ -545,14 +794,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const unreadCount = useMemo(
-    () => threads.filter((t) => t.unread).length,
-    [threads]
+    () =>
+      threads.filter(
+        (t) =>
+          t.unread &&
+          (!t.unreadBy || t.unreadBy === role || t.unreadBy === "both")
+      ).length,
+    [threads, role]
   );
 
   const value = useMemo<AppContextValue>(
     () => ({
       session,
-      role: session?.role ?? "doer",
+      role,
       authReady,
       setSession,
       setRole,
@@ -577,15 +831,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       restoreBrief,
       toggleBookmark,
       placeOrder,
+      startProjectFromBrief,
       updateOrderStatus,
       sendThreadMessage,
       markThreadRead,
+      respondToOffer,
       acceptCustomOffer,
+      triggerSpecialistReply,
       openSellerChat,
+      openBriefChat,
       resetEverything,
     }),
     [
       session,
+      role,
       authReady,
       setSession,
       setRole,
@@ -608,11 +867,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       restoreBrief,
       toggleBookmark,
       placeOrder,
+      startProjectFromBrief,
       updateOrderStatus,
       sendThreadMessage,
       markThreadRead,
+      respondToOffer,
       acceptCustomOffer,
+      triggerSpecialistReply,
       openSellerChat,
+      openBriefChat,
       resetEverything,
     ]
   );

@@ -9,6 +9,7 @@ import {
   FileText,
   MessageSquare,
   RotateCcw,
+  Send,
   ShieldAlert,
 } from "lucide-react";
 import { useApp } from "@/components/AppProvider";
@@ -17,6 +18,7 @@ import { Textarea } from "@/components/ui/Input";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { Sheet } from "@/components/ui/Sheet";
 import { SmartImage } from "@/components/ui/SmartImage";
+import { SubmitDeliverySheet } from "@/components/workspace/SubmitDeliverySheet";
 import type { MarketplaceOrder, OrderStatus } from "@/lib/types";
 
 type TabValue = "all" | OrderStatus;
@@ -39,6 +41,7 @@ function statusStyles(status: OrderStatus): {
         fg: "var(--status-unclear-fg)",
         icon: <ShieldAlert className="w-3.5 h-3.5" aria-hidden="true" />,
       };
+    case "proposed":
     case "active":
       return {
         bg: "var(--accent-soft)",
@@ -56,16 +59,23 @@ function statusStyles(status: OrderStatus): {
 
 export default function OrdersPage() {
   const router = useRouter();
-  const { orders, updateOrderStatus, openSellerChat, showToast } = useApp();
+  const { role, orders, threads, updateOrderStatus, openSellerChat, showToast } =
+    useApp();
+  const isDoer = role === "doer";
+
   const [tab, setTab] = useState<TabValue>("all");
   const [revisionOrder, setRevisionOrder] = useState<MarketplaceOrder | null>(
     null
   );
   const [revisionNote, setRevisionNote] = useState("");
+  const [deliveryOrder, setDeliveryOrder] = useState<MarketplaceOrder | null>(
+    null
+  );
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const counts = useMemo(
     () => ({
+      proposed: orders.filter((o) => o.status === "proposed").length,
       active: orders.filter((o) => o.status === "active").length,
       review: orders.filter((o) => o.status === "review").length,
       completed: orders.filter((o) => o.status === "completed").length,
@@ -92,6 +102,16 @@ export default function OrdersPage() {
     }
   };
 
+  const handleAcceptProposal = async (order: MarketplaceOrder) => {
+    setBusyId(order.id);
+    try {
+      const updated = await updateOrderStatus(order.id, "accept_proposal");
+      if (updated) showToast(`${order.code} started`, "success");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleSubmitRevision = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!revisionOrder) return;
@@ -113,10 +133,22 @@ export default function OrdersPage() {
   };
 
   const handleMessage = async (order: MarketplaceOrder) => {
+    const existing = threads.find(
+      (t) =>
+        t.orderId === order.id ||
+        (order.briefId && t.briefId === order.briefId)
+    );
+    if (existing) {
+      router.push(`/messages?thread=${encodeURIComponent(existing.id)}`);
+      return;
+    }
     const thread = await openSellerChat({
       sellerName: order.sellerName,
       sellerAvatar: order.sellerAvatar,
+      clientName: order.clientName,
       serviceId: order.serviceId,
+      briefId: order.briefId,
+      isSpecialist: !order.briefId,
     });
     router.push(
       thread ? `/messages?thread=${encodeURIComponent(thread.id)}` : "/messages"
@@ -126,14 +158,19 @@ export default function OrdersPage() {
   return (
     <div className="max-w-[1040px] mx-auto w-full px-4 sm:px-6 py-8 sm:py-10 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-[30px] sm:text-[32px] font-semibold tracking-[-0.025em] text-[var(--label)]">
-          Orders
-        </h1>
+        <div className="flex items-center gap-2.5">
+          <h1 className="text-[30px] sm:text-[32px] font-semibold tracking-[-0.025em] text-[var(--label)]">
+            Orders
+          </h1>
+          <span className="px-2.5 py-0.5 rounded-full bg-[var(--surface)] border border-[var(--separator)] text-[12px] font-medium text-[var(--label-2)]">
+            {isDoer ? "Task Doer" : "Task Giver"}
+          </span>
+        </div>
         <Link
-          href="/explore"
+          href={isDoer ? "/dashboard" : "/explore"}
           className="inline-flex items-center justify-center h-[36px] px-4 rounded-full bg-[var(--accent)] text-white text-[13.5px] font-medium hover:bg-[var(--accent-hover)] transition-hig"
         >
-          Browse Talent
+          {isDoer ? "Open Briefs" : "Browse Talent"}
         </Link>
       </div>
 
@@ -165,6 +202,9 @@ export default function OrdersPage() {
         onChange={setTab}
         options={[
           { value: "all", label: `All (${orders.length})` },
+          ...(counts.proposed > 0
+            ? [{ value: "proposed" as TabValue, label: `Proposed (${counts.proposed})` }]
+            : []),
           { value: "active", label: `Active (${counts.active})` },
           { value: "review", label: `In Review (${counts.review})` },
           { value: "completed", label: `Completed (${counts.completed})` },
@@ -182,6 +222,9 @@ export default function OrdersPage() {
         <div className="space-y-3">
           {filtered.map((order) => {
             const st = statusStyles(order.status);
+            const totalTasks = order.milestones?.length ?? 0;
+            const doneTasks = order.milestones?.filter((m) => m.done).length ?? 0;
+
             return (
               <article
                 key={order.id}
@@ -205,6 +248,11 @@ export default function OrdersPage() {
                       {st.icon}
                       {order.statusLabel}
                     </span>
+                    {totalTasks > 0 && (
+                      <span className="text-[12px] text-[var(--label-3)] tabular-nums">
+                        {doneTasks}/{totalTasks} tasks
+                      </span>
+                    )}
                   </div>
 
                   <h2 className="text-[16px] font-semibold text-[var(--label)] truncate">
@@ -212,7 +260,7 @@ export default function OrdersPage() {
                   </h2>
 
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-[var(--label-2)]">
-                    <span>{order.sellerName}</span>
+                    <span>{isDoer ? order.clientName || "Client" : order.sellerName}</span>
                     <span>·</span>
                     <span>{order.tierLabel}</span>
                     <span>·</span>
@@ -227,15 +275,39 @@ export default function OrdersPage() {
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
                   {order.briefId && (
                     <Link
-                      href={`/workspace/${order.briefId}`}
+                      href={`/workspace/${order.briefId}?tab=work`}
                       className="inline-flex items-center gap-1.5 h-[34px] px-3 rounded-full border border-[var(--separator-strong)] text-[12.5px] font-medium text-[var(--label)] hover:bg-[var(--surface-2)] transition-hig"
                     >
                       <FileText className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
-                      Brief
+                      {isDoer ? "Workspace" : "Brief"}
                     </Link>
                   )}
 
-                  {order.status === "review" && (
+                  {order.status === "proposed" && !isDoer && (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={busyId === order.id}
+                      onClick={() => void handleAcceptProposal(order)}
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      Accept (${order.price})
+                    </Button>
+                  )}
+
+                  {order.status === "active" && isDoer && (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={busyId === order.id}
+                      onClick={() => setDeliveryOrder(order)}
+                    >
+                      <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                      Submit Delivery
+                    </Button>
+                  )}
+
+                  {order.status === "review" && !isDoer && (
                     <>
                       <Button
                         size="sm"
@@ -250,12 +322,23 @@ export default function OrdersPage() {
                         size="sm"
                         variant="primary"
                         disabled={busyId === order.id}
-                        onClick={() => handleApprove(order)}
+                        onClick={() => void handleApprove(order)}
                       >
                         <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
                         Approve
                       </Button>
                     </>
+                  )}
+
+                  {order.status === "review" && isDoer && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => setDeliveryOrder(order)}
+                    >
+                      <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                      Update Delivery
+                    </Button>
                   )}
 
                   {order.status === "draft" ? (
@@ -269,7 +352,7 @@ export default function OrdersPage() {
                     <Button
                       size="sm"
                       variant="secondary"
-                      onClick={() => handleMessage(order)}
+                      onClick={() => void handleMessage(order)}
                     >
                       <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
                       Message
@@ -309,6 +392,21 @@ export default function OrdersPage() {
           </div>
         </form>
       </Sheet>
+
+      {deliveryOrder && (
+        <SubmitDeliverySheet
+          open={Boolean(deliveryOrder)}
+          onClose={() => setDeliveryOrder(null)}
+          orderCode={deliveryOrder.code}
+          onSubmit={async (note, attachments) => {
+            const ok = await updateOrderStatus(deliveryOrder.id, "submit_delivery", {
+              note,
+              deliveryAttachments: attachments,
+            });
+            if (ok) showToast(`${deliveryOrder.code} submitted`, "success");
+          }}
+        />
+      )}
     </div>
   );
 }

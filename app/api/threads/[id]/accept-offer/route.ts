@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { AcceptOfferRequestSchema } from "@/lib/types";
-import { dbAcceptOffer } from "@/lib/serverDb";
+import { dbRespondToOffer } from "@/lib/serverDb";
 
 export async function POST(
   request: NextRequest,
@@ -22,7 +22,12 @@ export async function POST(
     );
   }
 
-  const result = dbAcceptOffer(id, parsed.data.messageId);
+  const result = dbRespondToOffer(
+    id,
+    parsed.data.messageId,
+    parsed.data.action ?? "accept",
+    parsed.data.responderRole ?? "giver"
+  );
   if (!result) {
     return NextResponse.json(
       { error: "Offer or thread not found." },

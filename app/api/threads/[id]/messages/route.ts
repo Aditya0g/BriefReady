@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { AppendMessageRequestSchema } from "@/lib/types";
+import { AppendMessageRequestSchema, type UserRole } from "@/lib/types";
 import { dbAppendMessage, dbMarkThreadRead } from "@/lib/serverDb";
 
 export async function POST(
@@ -24,18 +24,24 @@ export async function POST(
 
   const thread = dbAppendMessage(id, parsed.data);
   if (!thread) {
-    return NextResponse.json({ error: "Thread not found." }, { status: 404 });
+    return NextResponse.json(
+      { error: "Thread not found or message empty." },
+      { status: 404 }
+    );
   }
 
   return NextResponse.json({ thread }, { status: 201 });
 }
 
 export async function PATCH(
-  _request: NextRequest,
+  request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
   const { id } = await context.params;
-  const thread = dbMarkThreadRead(id);
+  const roleParam = request.nextUrl.searchParams.get("role");
+  const readerRole: UserRole | undefined =
+    roleParam === "giver" || roleParam === "doer" ? roleParam : undefined;
+  const thread = dbMarkThreadRead(id, readerRole);
   if (!thread) {
     return NextResponse.json({ error: "Thread not found." }, { status: 404 });
   }

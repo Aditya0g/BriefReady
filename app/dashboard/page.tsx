@@ -42,6 +42,7 @@ function DashboardContent() {
     settings,
     showToast,
     briefs,
+    orders,
     syncBrief,
     removeBrief,
     restoreBrief,
@@ -305,6 +306,10 @@ function DashboardContent() {
             const openCount = countBlockingOpen(brief.items);
             const hasConflicts = brief.conflicts.length > 0;
             const originalIndex = briefs.findIndex((b) => b.id === brief.id);
+            const linkedOrder =
+              (brief.linkedOrderId
+                ? orders.find((o) => o.id === brief.linkedOrderId)
+                : undefined) ?? orders.find((o) => o.briefId === brief.id);
 
             return (
               <li
@@ -323,6 +328,27 @@ function DashboardContent() {
                       <span className="text-[12px] text-[var(--label-3)] shrink-0">
                         {brief.category}
                       </span>
+                      {linkedOrder && (
+                        <span
+                          className="px-2 py-0.5 rounded-full text-[11px] font-semibold shrink-0"
+                          style={{
+                            backgroundColor:
+                              linkedOrder.status === "completed"
+                                ? "var(--status-confirmed-bg)"
+                                : linkedOrder.status === "review"
+                                  ? "var(--status-unclear-bg)"
+                                  : "var(--accent-soft)",
+                            color:
+                              linkedOrder.status === "completed"
+                                ? "var(--status-confirmed-fg)"
+                                : linkedOrder.status === "review"
+                                  ? "var(--status-unclear-fg)"
+                                  : "var(--accent)",
+                          }}
+                        >
+                          {linkedOrder.statusLabel}
+                        </span>
+                      )}
                     </div>
                     <p className="mt-0.5 text-[13.5px] text-[var(--label-2)] truncate">
                       {brief.sourceMessage || "Empty"}
@@ -359,15 +385,17 @@ function DashboardContent() {
                   </div>
                 </Link>
 
-                <button
-                  type="button"
-                  onClick={() => setMatchBrief(brief)}
-                  aria-label={`Match talent for ${brief.title}`}
-                  title="Match Talent"
-                  className="hidden sm:inline-flex min-w-[34px] min-h-[34px] rounded-full items-center justify-center text-[var(--label-3)] hover:text-[var(--accent)] hover:bg-[var(--accent)]/10 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-hig cursor-pointer"
-                >
-                  <Compass className="w-4 h-4" aria-hidden="true" />
-                </button>
+                {isGiver && (
+                  <button
+                    type="button"
+                    onClick={() => setMatchBrief(brief)}
+                    aria-label={`Match talent for ${brief.title}`}
+                    title="Match Talent"
+                    className="hidden sm:inline-flex min-w-[34px] min-h-[34px] rounded-full items-center justify-center text-[var(--label-3)] hover:text-[var(--accent)] hover:bg-[var(--accent)]/10 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-hig cursor-pointer"
+                  >
+                    <Compass className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                )}
 
                 <button
                   type="button"
