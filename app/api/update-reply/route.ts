@@ -1,0 +1,52 @@
+import { NextRequest, NextResponse } from "next/server";
+import { UpdateReplyRequestSchema } from "@/lib/types";
+import { updateReplyWithGemini } from "@/lib/gemini";
+import { updateReplyWithMock } from "@/lib/mockAnalyzer";
+
+export async function POST(request: NextRequest) {
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return NextResponse.json(
+      { error: "Invalid JSON request body." },
+      { status: 400 }
+    );
+  }
+
+  const parsed = UpdateReplyRequestSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json(
+      {
+        error:
+          parsed.error.issues[0]?.message ?? "Invalid reply update payload.",
+      },
+      { status: 400 }
+    );
+  }
+
+  const { brief, reply } = parsed.data;
+  const headerKey = request.headers.get("x-gemini-key")?.trim();
+  const envKey = process.env.GEMINI_API_KEY?.trim();
+  const apiKey = headerKey || envKey || "";
+
+  if (!apiKey) {
+    const result = updateReplyWithMock(brief, reply);
+    return NextResponse.json({
+      ...result,
+      fallbackReason: "No GEMINI_API_KEY configured — using offline Demo Analyzer.",
+    });
+  }
+
+  try {
+    const result = await updateReplyWithGemini(brief, reply, apiKey);
+    return NextResponse.json(result);
+  } catch {
+    const result = updateReplyWithMock(brief, reply);
+    return NextResponse.json({
+      ...result,
+      fallbackReason:
+        "Gemini API unavailable or rate-limited — fell back to offline Demo Analyzer.",
+    });
+  }
+}
