@@ -6,6 +6,7 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import {
@@ -22,12 +23,14 @@ import {
   updateUserRole,
 } from "@/lib/storage";
 import { SEED_ORDERS, SEED_SERVICES, SEED_THREADS } from "@/lib/marketplaceSeed";
+import { ASSETS } from "@/lib/assets";
 import type {
   AppSettings,
   Brief,
   ChatAttachment,
   ChatDeliveryCard,
   ChatLinkedBrief,
+  ChatMessage,
   ChatQuestionsCard,
   ConversationThread,
   MarketplaceOrder,
@@ -45,6 +48,8 @@ import {
 } from "@/components/ui/Toast";
 
 const BOOKMARKS_KEY = "briefready.bookmarks.v1";
+const THREADS_KEY = "briefready_threads_v2";
+const ORDERS_KEY = "briefready_orders_v2";
 
 export type OrderUpdateAction =
   | "accept_proposal"
@@ -103,7 +108,11 @@ interface AppContextValue {
     price: number;
     deliveryDays: number;
     milestones?: OrderMilestone[];
-  }) => Promise<{ order: MarketplaceOrder; thread?: ConversationThread; brief?: Brief } | null>;
+  }) => Promise<{
+    order: MarketplaceOrder;
+    thread?: ConversationThread;
+    brief?: Brief;
+  } | null>;
   updateOrderStatus: (
     orderId: string,
     action: OrderUpdateAction,
@@ -139,7 +148,10 @@ interface AppContextValue {
     threadId: string,
     messageId: string
   ) => Promise<MarketplaceOrder | null>;
-  triggerSpecialistReply: (threadId: string) => Promise<ConversationThread | null>;
+  triggerSpecialistReply: (
+    threadId: string,
+    senderRole?: UserRole
+  ) => Promise<ConversationThread | null>;
   openSellerChat: (input: {
     sellerName: string;
     sellerAvatar?: string;
@@ -168,25 +180,105 @@ function applyThemeToDom(theme: ThemeMode) {
   }
 }
 
-function loadBookmarks(): string[] {
-  if (typeof window === "undefined") return [];
+function readLocalJson<T>(key: string, fallback: T): T {
+  if (typeof window === "undefined") return fallback;
   try {
-    const raw = window.localStorage.getItem(BOOKMARKS_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
   } catch {
-    return [];
+    return fallback;
   }
 }
 
-function saveBookmarks(list: string[]) {
+function writeLocalJson(key: string, value: unknown) {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(BOOKMARKS_KEY, JSON.stringify(list));
+    window.localStorage.setItem(key, JSON.stringify(value));
   } catch {
     // ignore quota errors
   }
+}
+
+function formatNowTime(): string {
+  return new Date().toLocaleTimeString([], {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+function buildThreadSnapshot(t?: ConversationThread) {
+  if (!t) return undefined;
+  return {
+    id: t.id,
+    name: t.name,
+    avatar: t.avatar,
+    clientName: t.clientName,
+    clientAvatar: t.clientAvatar,
+    statusText: t.statusText,
+    isSpecialist: t.isSpecialist,
+    orderId: t.orderId,
+    serviceId: t.serviceId,
+    briefId: t.briefId,
+  };
+}
+
+/**
+ * Non-destructively merges server threads with local/optimistic threads so
+ * background polling delivers collaborator messages without wiping out
+ * in-flight local messages or threads on cold serverless instances.
+ */
+function mergeThreadLists(
+  current: ConversationThread[],
+  incoming: ConversationThread[]
+): ConversationThread[] {
+  const byId = new Map<string, ConversationThread>();
+  const order: string[] = [];
+
+  for (const t of incoming) {
+    byId.set(t.id, t);
+    order.push(t.id);
+  }
+
+  for (const local of current) {
+    const server = byId.get(local.id);
+    if (!server) {
+      byId.set(local.id, local);
+      order.unshift(local.id);
+      continue;
+    }
+
+    const msgMap = new Map<string, ChatMessage>();
+    const msgOrder: string[] = [];
+
+    for (const m of local.messages) {
+      msgMap.set(m.id, m);
+      msgOrder.push(m.id);
+    }
+    for (const m of server.messages) {
+      if (!msgMap.has(m.id)) {
+        msgOrder.push(m.id);
+      }
+      msgMap.set(m.id, m);
+    }
+
+    const mergedMessages = msgOrder.map((id) => msgMap.get(id)!);
+    const keepLocalPreview =
+      local.messages.length > server.messages.length;
+
+    byId.set(local.id, {
+      ...server,
+      messages: mergedMessages,
+      preview: keepLocalPreview ? local.preview : server.preview,
+      lastTimestamp: keepLocalPreview
+        ? local.lastTimestamp
+        : server.lastTimestamp,
+      unread: keepLocalPreview ? local.unread : server.unread,
+      unreadBy: keepLocalPreview ? local.unreadBy : server.unreadBy,
+    });
+  }
+
+  return Array.from(new Set(order)).map((id) => byId.get(id)!);
 }
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
@@ -202,7 +294,35 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [bookmarks, setBookmarks] = useState<string[]>([]);
   const [commandOpen, setCommandOpen] = useState(false);
 
+  const threadsRef = useRef<ConversationThread[]>(SEED_THREADS);
+  useEffect(() => {
+    threadsRef.current = threads;
+  }, [threads]);
+
   const role: UserRole = session?.role ?? "doer";
+
+  const persistThreads = useCallback(
+    (updater: (prev: ConversationThread[]) => ConversationThread[]) => {
+      setThreads((prev) => {
+        const next = updater(prev);
+        threadsRef.current = next;
+        writeLocalJson(THREADS_KEY, next);
+        return next;
+      });
+    },
+    []
+  );
+
+  const persistOrders = useCallback(
+    (updater: (prev: MarketplaceOrder[]) => MarketplaceOrder[]) => {
+      setOrders((prev) => {
+        const next = updater(prev);
+        writeLocalJson(ORDERS_KEY, next);
+        return next;
+      });
+    },
+    []
+  );
 
   const refreshData = useCallback(async () => {
     try {
@@ -222,16 +342,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       if (oRes.ok) {
         const data = (await oRes.json()) as { orders?: MarketplaceOrder[] };
-        if (Array.isArray(data.orders)) setOrders(data.orders);
+        if (Array.isArray(data.orders)) {
+          persistOrders(() => data.orders!);
+        }
       }
       if (tRes.ok) {
         const data = (await tRes.json()) as { threads?: ConversationThread[] };
-        if (Array.isArray(data.threads)) setThreads(data.threads);
+        if (Array.isArray(data.threads)) {
+          persistThreads((prev) => mergeThreadLists(prev, data.threads!));
+        }
       }
     } catch {
-      // Fallback already populated
+      // Fallback already populated from localStorage & seeds
     }
-  }, []);
+  }, [persistOrders, persistThreads]);
 
   const refreshLive = useCallback(async () => {
     try {
@@ -246,22 +370,28 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       if (oRes.ok) {
         const data = (await oRes.json()) as { orders?: MarketplaceOrder[] };
-        if (Array.isArray(data.orders)) setOrders(data.orders);
+        if (Array.isArray(data.orders)) {
+          persistOrders(() => data.orders!);
+        }
       }
       if (tRes.ok) {
         const data = (await tRes.json()) as { threads?: ConversationThread[] };
-        if (Array.isArray(data.threads)) setThreads(data.threads);
+        if (Array.isArray(data.threads)) {
+          persistThreads((prev) => mergeThreadLists(prev, data.threads!));
+        }
       }
     } catch {
       // Ignore transient poll errors
     }
-  }, []);
+  }, [persistOrders, persistThreads]);
 
   useEffect(() => {
     const initialSession = loadSession();
     const initialSettings = loadSettings();
     const localBriefs = ensureSeeded();
-    const localBookmarks = loadBookmarks();
+    const localBookmarks = readLocalJson<string[]>(BOOKMARKS_KEY, []);
+    const localThreads = readLocalJson<ConversationThread[]>(THREADS_KEY, SEED_THREADS);
+    const localOrders = readLocalJson<MarketplaceOrder[]>(ORDERS_KEY, SEED_ORDERS);
     applyThemeToDom(initialSettings.theme);
 
     const id = window.requestAnimationFrame(() => {
@@ -269,6 +399,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setSettingsState(initialSettings);
       setBriefs(localBriefs);
       setBookmarks(localBookmarks);
+      setThreads(localThreads);
+      threadsRef.current = localThreads;
+      setOrders(localOrders);
       setAuthReady(true);
       void refreshData();
     });
@@ -409,22 +542,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const next = prev.includes(serviceId)
         ? prev.filter((id) => id !== serviceId)
         : [...prev, serviceId];
-      saveBookmarks(next);
+      writeLocalJson(BOOKMARKS_KEY, next);
       return next;
     });
   }, []);
 
-  const mergeThread = useCallback((thread: ConversationThread) => {
-    setThreads((prev) => {
-      const idx = prev.findIndex((t) => t.id === thread.id);
-      if (idx >= 0) {
-        const next = [...prev];
-        next[idx] = thread;
-        return next;
-      }
-      return [thread, ...prev];
-    });
-  }, []);
+  const mergeThread = useCallback(
+    (thread: ConversationThread) => {
+      persistThreads((prev) => mergeThreadLists(prev, [thread]));
+    },
+    [persistThreads]
+  );
 
   const mergeBrief = useCallback((brief: Brief) => {
     saveLocalBrief(brief);
@@ -466,7 +594,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           thread?: ConversationThread;
           brief?: Brief;
         };
-        setOrders((prev) => [data.order, ...prev]);
+        persistOrders((prev) => [data.order, ...prev]);
         if (data.thread) mergeThread(data.thread);
         if (data.brief) mergeBrief(data.brief);
         return data.order;
@@ -474,7 +602,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         return null;
       }
     },
-    [session, mergeThread, mergeBrief]
+    [session, persistOrders, mergeThread, mergeBrief]
   );
 
   const startProjectFromBrief = useCallback(
@@ -501,7 +629,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             price: input.price,
             deliveryDays: input.deliveryDays,
             milestones: input.milestones,
-            sellerName: session?.isGuest ? "Assigned Doer" : session?.name || "Assigned Doer",
+            sellerName: session?.isGuest
+              ? "Assigned Doer"
+              : session?.name || "Assigned Doer",
           }),
         });
         if (!res.ok) return null;
@@ -510,7 +640,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           thread?: ConversationThread;
           brief?: Brief;
         };
-        setOrders((prev) => [data.order, ...prev]);
+        persistOrders((prev) => [data.order, ...prev]);
         if (data.thread) mergeThread(data.thread);
         if (data.brief) mergeBrief(data.brief);
         return data;
@@ -518,7 +648,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         return null;
       }
     },
-    [session, mergeThread, mergeBrief]
+    [session, persistOrders, mergeThread, mergeBrief]
   );
 
   const updateOrderStatus = useCallback(
@@ -545,18 +675,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           order: MarketplaceOrder;
           threads?: ConversationThread[];
         };
-        setOrders((prev) =>
+        persistOrders((prev) =>
           prev.map((o) => (o.id === data.order.id ? data.order : o))
         );
         if (Array.isArray(data.threads)) {
-          setThreads(data.threads);
+          persistThreads((prev) => mergeThreadLists(prev, data.threads!));
         }
         return data.order;
       } catch {
         return null;
       }
     },
-    []
+    [persistOrders, persistThreads]
   );
 
   const sendThreadMessage = useCallback(
@@ -573,8 +703,105 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         questionsCard?: ChatQuestionsCard;
       }
     ): Promise<ConversationThread | null> => {
+      const effectiveRole = input.senderRole ?? role;
+      const existingThread = threadsRef.current.find((t) => t.id === threadId);
+      const clientMessageId = `m-${Date.now().toString(36)}-${Math.random()
+        .toString(36)
+        .slice(2, 6)}`;
+      const fallbackText =
+        input.text?.trim() ||
+        (input.offer
+          ? `Custom offer: ${input.offer.title}`
+          : input.linkedBrief
+            ? `Attached brief: ${input.linkedBrief.title}`
+            : input.questionsCard
+              ? `Sent ${input.questionsCard.openCount} open questions for ${input.questionsCard.briefTitle}.`
+              : input.delivery
+                ? `Submitted delivery for ${input.delivery.orderCode}.`
+                : input.attachment
+                  ? `Shared ${input.attachment.name}`
+                  : "");
+
+      if (!fallbackText) return existingThread ?? null;
+
+      const senderName =
+        input.senderName?.trim() ||
+        (session?.isGuest ? undefined : session?.name?.trim()) ||
+        (effectiveRole === "giver"
+          ? existingThread?.clientName || "Client"
+          : existingThread?.name || "Assigned Doer");
+
+      const optimisticMessage: ChatMessage = {
+        id: clientMessageId,
+        sender: effectiveRole === "giver" ? "me" : "them",
+        senderRole: effectiveRole,
+        senderName,
+        text: fallbackText,
+        time: formatNowTime(),
+        attachment: input.attachment,
+        offer: input.offer
+          ? {
+              id: `offer-${Date.now().toString(36)}`,
+              title: input.offer.title,
+              price: input.offer.price,
+              deliveryDays: input.offer.deliveryDays,
+              status: "pending",
+              accepted: false,
+              briefId: input.offer.briefId ?? existingThread?.briefId,
+            }
+          : undefined,
+        linkedBrief: input.linkedBrief,
+        delivery: input.delivery,
+        questionsCard: input.questionsCard,
+      };
+
+      const preview = input.offer
+        ? `Custom offer: $${input.offer.price}`
+        : input.questionsCard
+          ? `${input.questionsCard.openCount} questions sent`
+          : input.linkedBrief
+            ? `Brief: ${input.linkedBrief.title}`
+            : input.delivery
+              ? `Delivery · ${input.delivery.orderCode}`
+              : fallbackText.slice(0, 64);
+
+      // Instant optimistic update + localStorage persistence
+      let optimisticThread: ConversationThread | undefined;
+      persistThreads((prev) => {
+        const idx = prev.findIndex((t) => t.id === threadId);
+        if (idx >= 0) {
+          const next = [...prev];
+          optimisticThread = {
+            ...next[idx],
+            messages: [...next[idx].messages, optimisticMessage],
+            preview,
+            lastTimestamp: "Just now",
+            unread: false,
+            unreadBy: null,
+          };
+          next[idx] = optimisticThread;
+          return next;
+        }
+        optimisticThread = {
+          id: threadId,
+          name: "Assigned Doer",
+          avatar: ASSETS.avatarMaya,
+          clientName: "Client",
+          clientAvatar: ASSETS.avatarClient,
+          statusText: "Online",
+          lastTimestamp: "Just now",
+          preview,
+          unread: false,
+          unreadBy: null,
+          isSpecialist: true,
+          messages: [optimisticMessage],
+        };
+        return [optimisticThread, ...prev];
+      });
+
+      const snapshot = buildThreadSnapshot(existingThread ?? optimisticThread);
+
       try {
-        const effectiveRole = input.senderRole ?? role;
         const res = await fetch(
           `/api/threads/${encodeURIComponent(threadId)}/messages`,
           {
@@ -582,28 +809,31 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               ...input,
+              clientMessageId,
+              text: fallbackText,
               senderRole: effectiveRole,
-              senderName:
-                input.senderName ??
-                (session?.isGuest ? undefined : session?.name),
+              senderName,
+              threadSnapshot: snapshot,
             }),
           }
         );
-        if (!res.ok) return null;
-        const data = (await res.json()) as { thread: ConversationThread };
-        mergeThread(data.thread);
-        return data.thread;
+        if (res.ok) {
+          const data = (await res.json()) as { thread: ConversationThread };
+          mergeThread(data.thread);
+          return data.thread;
+        }
       } catch {
-        return null;
+        // Keep optimistic message locally
       }
+      return optimisticThread ?? null;
     },
-    [role, session, mergeThread]
+    [role, session, persistThreads, mergeThread]
   );
 
   const markThreadRead = useCallback(
     async (threadId: string, readerRole?: UserRole) => {
       const targetRole = readerRole ?? role;
-      setThreads((prev) =>
+      persistThreads((prev) =>
         prev.map((t) => {
           if (t.id !== threadId) return t;
           if (!t.unreadBy || t.unreadBy === targetRole || t.unreadBy === "both") {
@@ -621,7 +851,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         // ignore
       }
     },
-    [role]
+    [role, persistThreads]
   );
 
   const respondToOffer = useCallback(
@@ -630,13 +860,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       messageId: string,
       action: "accept" | "decline"
     ): Promise<{ thread: ConversationThread; order?: MarketplaceOrder } | null> => {
+      const snapshot = buildThreadSnapshot(
+        threadsRef.current.find((t) => t.id === threadId)
+      );
       try {
         const res = await fetch(
           `/api/threads/${encodeURIComponent(threadId)}/accept-offer`,
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ messageId, action, responderRole: role }),
+            body: JSON.stringify({
+              messageId,
+              action,
+              responderRole: role,
+              threadSnapshot: snapshot,
+            }),
           }
         );
         if (!res.ok) return null;
@@ -647,7 +885,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         };
         mergeThread(data.thread);
         if (data.order) {
-          setOrders((prev) => {
+          persistOrders((prev) => {
             const idx = prev.findIndex((o) => o.id === data.order!.id);
             if (idx >= 0) {
               const next = [...prev];
@@ -663,7 +901,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         return null;
       }
     },
-    [role, mergeThread, mergeBrief]
+    [role, mergeThread, persistOrders, mergeBrief]
   );
 
   const acceptCustomOffer = useCallback(
@@ -678,7 +916,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
 
   const triggerSpecialistReply = useCallback(
-    async (threadId: string): Promise<ConversationThread | null> => {
+    async (
+      threadId: string,
+      senderRole?: UserRole
+    ): Promise<ConversationThread | null> => {
+      const effectiveSender: UserRole = senderRole ?? role;
+      const responderRole: UserRole =
+        effectiveSender === "doer" ? "giver" : "doer";
+      const currentThread = threadsRef.current.find((t) => t.id === threadId);
+      const snapshot = buildThreadSnapshot(currentThread);
+
       try {
         const headers: Record<string, string> = {
           "Content-Type": "application/json",
@@ -691,17 +938,54 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           {
             method: "POST",
             headers,
+            body: JSON.stringify({
+              senderRole: effectiveSender,
+              threadSnapshot: snapshot,
+            }),
           }
         );
-        if (!res.ok) return null;
-        const data = (await res.json()) as { thread: ConversationThread };
-        mergeThread(data.thread);
-        return data.thread;
+        if (res.ok) {
+          const data = (await res.json()) as { thread: ConversationThread };
+          mergeThread(data.thread);
+          return data.thread;
+        }
       } catch {
-        return null;
+        // Offline local fallback below
       }
+
+      if (!currentThread) return null;
+      const localReply: ChatMessage = {
+        id: `m-${Date.now().toString(36)}-rep`,
+        sender: responderRole === "doer" ? "them" : "me",
+        senderRole: responderRole,
+        senderName:
+          responderRole === "doer"
+            ? currentThread.name
+            : currentThread.clientName || "Claire",
+        text:
+          responderRole === "giver"
+            ? "Got your message — aligned on next steps. Let me know if anything needs sign-off."
+            : "Received — I'll review this and follow up on the next milestone.",
+        time: formatNowTime(),
+      };
+      let updated: ConversationThread | null = null;
+      persistThreads((prev) =>
+        prev.map((t) => {
+          if (t.id !== threadId) return t;
+          updated = {
+            ...t,
+            messages: [...t.messages, localReply],
+            preview: localReply.text.slice(0, 64),
+            lastTimestamp: "Just now",
+            unread: false,
+            unreadBy: null,
+          };
+          return updated;
+        })
+      );
+      return updated;
     },
-    [settings.geminiApiKey, mergeThread]
+    [role, settings.geminiApiKey, mergeThread, persistThreads]
   );
 
   const openSellerChat = useCallback(
@@ -723,19 +1007,50 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             senderRole: role,
           }),
         });
-        if (!res.ok) return null;
-        const data = (await res.json()) as {
-          thread: ConversationThread;
-          brief?: Brief;
-        };
-        mergeThread(data.thread);
-        if (data.brief) mergeBrief(data.brief);
-        return data.thread;
+        if (res.ok) {
+          const data = (await res.json()) as {
+            thread: ConversationThread;
+            brief?: Brief;
+          };
+          mergeThread(data.thread);
+          if (data.brief) mergeBrief(data.brief);
+          return data.thread;
+        }
       } catch {
-        return null;
+        // Fallback local thread below
       }
+
+      const existing = threadsRef.current.find(
+        (t) =>
+          (input.briefId && t.briefId === input.briefId) ||
+          (input.isSpecialist !== false &&
+            t.name.toLowerCase() === input.sellerName.toLowerCase())
+      );
+      if (existing) return existing;
+
+      const localThread: ConversationThread = {
+        id: `thread-${(input.briefId || input.sellerName)
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .slice(0, 28)}-${Date.now().toString(36).slice(-4)}`,
+        name: input.sellerName || "Assigned Doer",
+        avatar: input.sellerAvatar || ASSETS.avatarLiam,
+        clientName: input.clientName || "Client",
+        clientAvatar: ASSETS.avatarClient,
+        statusText: input.isSpecialist ? "Online" : "Brief project thread",
+        lastTimestamp: "Just now",
+        preview: input.initialMessage?.slice(0, 64) || "New conversation",
+        unread: false,
+        unreadBy: null,
+        isSpecialist: input.isSpecialist ?? true,
+        serviceId: input.serviceId,
+        briefId: input.briefId,
+        messages: [],
+      };
+      persistThreads((prev) => [localThread, ...prev]);
+      return localThread;
     },
-    [role, mergeThread, mergeBrief]
+    [role, mergeThread, mergeBrief, persistThreads]
   );
 
   const openBriefChat = useCallback(
@@ -761,11 +1076,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         initialMessage,
       });
     },
-    [openSellerChat, role, session?.isGuest, session?.name]
+    [openSellerChat, role, session]
   );
 
   const resetEverything = useCallback(async () => {
     deleteAllLocalData();
+    if (typeof window !== "undefined") {
+      window.localStorage.removeItem(THREADS_KEY);
+      window.localStorage.removeItem(ORDERS_KEY);
+      window.localStorage.removeItem(BOOKMARKS_KEY);
+    }
     try {
       const res = await fetch("/api/reset", { method: "POST" });
       if (res.ok) {
@@ -779,15 +1099,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setServices(data.services);
         setOrders(data.orders);
         setThreads(data.threads);
+        threadsRef.current = data.threads;
+        writeLocalJson(ORDERS_KEY, data.orders);
+        writeLocalJson(THREADS_KEY, data.threads);
       }
     } catch {
       setBriefs(ensureSeeded());
       setServices(SEED_SERVICES);
       setOrders(SEED_ORDERS);
       setThreads(SEED_THREADS);
+      threadsRef.current = SEED_THREADS;
     }
     setBookmarks([]);
-    saveBookmarks([]);
     setSessionState(null);
     setSettingsState({ theme: "system" });
     applyThemeToDom("system");

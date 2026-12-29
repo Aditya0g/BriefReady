@@ -26,7 +26,8 @@ export async function POST(
     id,
     parsed.data.messageId,
     parsed.data.action ?? "accept",
-    parsed.data.responderRole ?? "giver"
+    parsed.data.responderRole ?? "giver",
+    parsed.data.threadSnapshot
   );
   if (!result) {
     return NextResponse.json(

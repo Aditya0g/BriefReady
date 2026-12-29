@@ -25,8 +25,8 @@ export async function POST(
   const thread = dbAppendMessage(id, parsed.data);
   if (!thread) {
     return NextResponse.json(
-      { error: "Thread not found or message empty." },
-      { status: 404 }
+      { error: "Message cannot be empty." },
+      { status: 400 }
     );
   }
 
