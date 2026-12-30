@@ -16,21 +16,19 @@ export function Button({
   ...props
 }: ButtonProps) {
   const base =
-    "inline-flex items-center justify-center gap-2 font-medium rounded-full transition-hig select-none cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg)] active:scale-[0.98]";
+    "inline-flex items-center justify-center gap-2 font-semibold rounded-full transition-hig select-none cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg)] active:scale-[0.98]";
 
   const sizes: Record<NonNullable<ButtonProps["size"]>, string> = {
-    sm: "min-h-[40px] sm:min-h-[36px] px-3.5 text-[13px] tracking-[-0.008em]",
-    md: "min-h-[44px] px-5 text-[15px] tracking-[-0.014em]",
-    lg: "min-h-[48px] px-6 text-[16px] tracking-[-0.016em]",
+    sm: "min-h-[40px] sm:min-h-[36px] px-4 text-[13px] tracking-[-0.008em]",
+    md: "min-h-[44px] px-5 text-[14.5px] tracking-[-0.012em]",
+    lg: "min-h-[50px] px-6 text-[15.5px] tracking-[-0.014em]",
   };
 
   const variants: Record<NonNullable<ButtonProps["variant"]>, string> = {
-    primary:
-      "bg-[var(--accent)] text-white hover:bg-[var(--accent-hover)] border border-transparent",
-    secondary:
-      "bg-[var(--surface)] text-[var(--label)] border border-[var(--separator-strong)] hover:bg-[var(--surface-2)]",
+    primary: "btn-primary hover:-translate-y-0.5",
+    secondary: "btn-outline hover:-translate-y-0.5",
     tinted:
-      "bg-[var(--accent-soft)] text-[var(--accent)] border border-transparent hover:opacity-90",
+      "bg-[var(--accent-soft)] text-[var(--accent)] border border-[color-mix(in_srgb,var(--accent)_24%,transparent)] hover:opacity-90",
     plain:
       "bg-transparent text-[var(--accent)] border border-transparent hover:bg-[var(--accent-soft)]",
     destructive:

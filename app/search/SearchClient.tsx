@@ -172,7 +172,7 @@ export default function SearchClient() {
           onClick={() => setTopRated((v) => !v)}
           className={`h-[38px] px-3 rounded-[10px] text-[13.5px] font-medium border transition-hig cursor-pointer ${
             topRated
-              ? "bg-[var(--accent)] text-white border-[var(--accent)]"
+              ? "bg-[var(--accent)] text-[var(--on-accent)] border-[var(--accent)]"
               : "bg-[var(--surface)] border-[var(--separator-strong)] text-[var(--label-2)] hover:text-[var(--label)]"
           }`}
         >
@@ -184,7 +184,7 @@ export default function SearchClient() {
           onClick={() => setSavedOnly((v) => !v)}
           className={`h-[38px] px-3 rounded-[10px] text-[13.5px] font-medium border transition-hig cursor-pointer inline-flex items-center gap-1.5 ${
             savedOnly
-              ? "bg-[var(--accent)] text-white border-[var(--accent)]"
+              ? "bg-[var(--accent)] text-[var(--on-accent)] border-[var(--accent)]"
               : "bg-[var(--surface)] border-[var(--separator-strong)] text-[var(--label-2)] hover:text-[var(--label)]"
           }`}
         >

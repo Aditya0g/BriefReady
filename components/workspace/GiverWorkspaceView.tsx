@@ -157,7 +157,7 @@ export function GiverWorkspaceView({
                           onClick={() => handleChip(item, opt)}
                           className={`min-h-[34px] px-3 rounded-full text-[12.5px] font-medium transition-hig cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
                             active
-                              ? "bg-[var(--accent)] text-white"
+                              ? "bg-[var(--accent)] text-[var(--on-accent)]"
                               : "bg-[var(--surface-inset)] text-[var(--label)] hover:bg-[var(--accent-soft)]"
                           }`}
                         >
