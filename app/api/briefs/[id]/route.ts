@@ -18,11 +18,11 @@ export async function GET(
       return NextResponse.json({ error: "Sign in required." }, { status: 401 });
     }
     const { id } = await context.params;
-    const res = dbGetBriefForUser(id, user);
+    const res = await dbGetBriefForUser(id, user);
     if (!res.ok) {
       return NextResponse.json({ error: res.error }, { status: res.status });
     }
-    return NextResponse.json({ brief: res.brief, rev: dbGetRevision() });
+    return NextResponse.json({ brief: res.brief, rev: await dbGetRevision() });
   } catch (err) {
     console.error("GET /api/briefs/[id] error:", err);
     return NextResponse.json({ error: "Could not load brief." }, { status: 500 });
@@ -54,7 +54,7 @@ export async function PUT(
       );
     }
 
-    const res = dbUpsertBriefForUser(
+    const res = await dbUpsertBriefForUser(
       {
         ...parsed.data,
         id,
@@ -65,7 +65,7 @@ export async function PUT(
     if (!res.ok) {
       return NextResponse.json({ error: res.error }, { status: res.status });
     }
-    return NextResponse.json({ brief: res.brief, rev: dbGetRevision() });
+    return NextResponse.json({ brief: res.brief, rev: await dbGetRevision() });
   } catch (err) {
     console.error("PUT /api/briefs/[id] error:", err);
     return NextResponse.json({ error: "Could not update brief." }, { status: 500 });
@@ -82,11 +82,11 @@ export async function DELETE(
       return NextResponse.json({ error: "Sign in required." }, { status: 401 });
     }
     const { id } = await context.params;
-    const res = dbDeleteBriefForUser(id, user);
+    const res = await dbDeleteBriefForUser(id, user);
     if (!res.ok) {
       return NextResponse.json({ error: res.error }, { status: res.status });
     }
-    return NextResponse.json({ deleted: true, id, rev: dbGetRevision() });
+    return NextResponse.json({ deleted: true, id, rev: await dbGetRevision() });
   } catch (err) {
     console.error("DELETE /api/briefs/[id] error:", err);
     return NextResponse.json({ error: "Could not delete brief." }, { status: 500 });

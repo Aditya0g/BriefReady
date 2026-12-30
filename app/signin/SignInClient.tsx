@@ -120,7 +120,8 @@ export default function SignInClient() {
   const handleGuest = async (guestRole: UserRole) => {
     setSubmitting(true);
     try {
-      await continueAsGuest(guestRole);
+      const guest = await continueAsGuest(guestRole);
+      if (!guest) return;
       showToast(`Guest · ${guestRole === "giver" ? "Giver" : "Doer"}`, "info");
       navigateOnce();
     } finally {

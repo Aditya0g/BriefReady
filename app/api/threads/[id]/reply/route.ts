@@ -23,7 +23,7 @@ export async function POST(
     const { id } = await context.params;
     const body = await request.json().catch(() => ({}));
     const parsed = ReplyThreadRequestSchema.safeParse(body);
-    const thread = dbEnsureThreadSnapshotForUser(
+    const thread = await dbEnsureThreadSnapshotForUser(
       id,
       parsed.success ? parsed.data.fullThreadSnapshot : undefined,
       user
@@ -37,20 +37,20 @@ export async function POST(
       return NextResponse.json({
         thread,
         skipped: true,
-        rev: dbGetRevision(),
+        rev: await dbGetRevision(),
       });
     }
 
     const lastMessage = thread.messages[thread.messages.length - 1];
     if (!lastMessage) {
-      return NextResponse.json({ thread, rev: dbGetRevision() });
+      return NextResponse.json({ thread, rev: await dbGetRevision() });
     }
 
     const service = thread.serviceId ? dbGetService(thread.serviceId) : null;
-    const linkedOrder = thread.orderId ? dbGetOrderForUser(thread.orderId, user) : null;
+    const linkedOrder = thread.orderId ? await dbGetOrderForUser(thread.orderId, user) : null;
     const briefId =
       lastMessage.linkedBrief?.id ?? thread.briefId ?? linkedOrder?.briefId;
-    const linkedBrief = briefId ? dbGetBriefRaw(briefId) : null;
+    const linkedBrief = briefId ? await dbGetBriefRaw(briefId) : null;
 
     const headerKey = request.headers.get("x-gemini-key")?.trim();
     const envKey = process.env.GEMINI_API_KEY?.trim();
@@ -66,10 +66,10 @@ export async function POST(
       apiKey,
     });
 
-    const updated = dbAppendSpecialistReplyForUser(thread.id, reply, user);
+    const updated = await dbAppendSpecialistReplyForUser(thread.id, reply, user);
     return NextResponse.json({
       thread: updated ?? thread,
-      rev: dbGetRevision(),
+      rev: await dbGetRevision(),
     });
   } catch (err) {
     console.error("POST /api/threads/[id]/reply error:", err);

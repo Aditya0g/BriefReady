@@ -32,13 +32,13 @@ export async function POST(
       );
     }
 
-    const res = dbAppendMessageForUser(id, parsed.data, user);
+    const res = await dbAppendMessageForUser(id, parsed.data, user);
     if (!res.ok) {
       return NextResponse.json({ error: res.error }, { status: res.status });
     }
 
     return NextResponse.json(
-      { thread: res.thread, rev: dbGetRevision() },
+      { thread: res.thread, rev: await dbGetRevision() },
       { status: 201 }
     );
   } catch (err) {
@@ -57,11 +57,11 @@ export async function PATCH(
       return NextResponse.json({ error: "Sign in required." }, { status: 401 });
     }
     const { id } = await context.params;
-    const thread = dbMarkThreadReadForUser(id, user);
+    const thread = await dbMarkThreadReadForUser(id, user);
     if (!thread) {
-      return NextResponse.json({ thread: null, rev: dbGetRevision() });
+      return NextResponse.json({ thread: null, rev: await dbGetRevision() });
     }
-    return NextResponse.json({ thread, rev: dbGetRevision() });
+    return NextResponse.json({ thread, rev: await dbGetRevision() });
   } catch (err) {
     console.error("PATCH /api/threads/[id]/messages error:", err);
     return NextResponse.json({ error: "Could not mark read." }, { status: 500 });

@@ -14,8 +14,8 @@ export async function GET(request: NextRequest) {
   }
   try {
     return NextResponse.json({
-      threads: dbListThreadsForUser(user),
-      rev: dbGetRevision(),
+      threads: await dbListThreadsForUser(user),
+      rev: await dbGetRevision(),
     });
   } catch (err) {
     console.error("GET /api/threads error:", err);
@@ -44,13 +44,13 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const res = dbEnsureThreadForUser(parsed.data, user);
+    const res = await dbEnsureThreadForUser(parsed.data, user);
     if (!res.ok) {
       return NextResponse.json({ error: res.error }, { status: res.status });
     }
 
     return NextResponse.json(
-      { thread: res.thread, brief: res.brief, rev: dbGetRevision() },
+      { thread: res.thread, brief: res.brief, rev: await dbGetRevision() },
       { status: 201 }
     );
   } catch (err) {

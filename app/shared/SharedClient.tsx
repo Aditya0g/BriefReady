@@ -168,8 +168,8 @@ export default function SharedClient() {
 
   const ensureRoleSession = async (): Promise<boolean> => {
     if (!session) {
-      await continueAsGuest(recommendedRole);
-      return true;
+      const guest = await continueAsGuest(recommendedRole);
+      return Boolean(guest);
     }
     if (session.isGuest && session.role !== recommendedRole) {
       setRole(recommendedRole);
@@ -181,7 +181,7 @@ export default function SharedClient() {
     if (!proposal || isProposalWrongUser) return;
     setBusy(true);
     try {
-      await ensureRoleSession();
+      if (!(await ensureRoleSession())) return;
       const toSave: Brief = {
         ...brief,
         title: customTitle.trim() || brief.title,
@@ -203,7 +203,7 @@ export default function SharedClient() {
     if (!proposal) return;
     setBusy(true);
     try {
-      await ensureRoleSession();
+      if (!(await ensureRoleSession())) return;
       const toSave: Brief = {
         ...brief,
         title: customTitle.trim() || brief.title,
@@ -225,7 +225,7 @@ export default function SharedClient() {
   const handleImport = async () => {
     setBusy(true);
     try {
-      await ensureRoleSession();
+      if (!(await ensureRoleSession())) return;
       const chosenTitle = customTitle.trim() || brief.title;
 
       // Keep ownership intact — never overwrite ownerId / giverId when opening someone else's brief

@@ -16,8 +16,8 @@ export async function GET(request: NextRequest) {
   }
   try {
     return NextResponse.json({
-      briefs: dbListBriefsForUser(user),
-      rev: dbGetRevision(),
+      briefs: await dbListBriefsForUser(user),
+      rev: await dbGetRevision(),
     });
   } catch (err) {
     console.error("GET /api/briefs error:", err);
@@ -62,7 +62,7 @@ export async function POST(request: NextRequest) {
       stage2.conflicts
     );
 
-    const res = dbUpsertBriefForUser(
+    const res = await dbUpsertBriefForUser(
       {
         ...incoming,
         items: stage2.items,
@@ -77,7 +77,7 @@ export async function POST(request: NextRequest) {
     }
 
     return NextResponse.json(
-      { brief: res.brief, rev: dbGetRevision() },
+      { brief: res.brief, rev: await dbGetRevision() },
       { status: 201 }
     );
   } catch (err) {

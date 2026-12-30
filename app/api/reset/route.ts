@@ -8,7 +8,7 @@ export async function POST(request: NextRequest) {
     if (!user) {
       return NextResponse.json({ error: "Sign in required." }, { status: 401 });
     }
-    const result = dbResetUserData(user);
+    const result = await dbResetUserData(user);
     return NextResponse.json({
       ok: true,
       ...result,

@@ -24,7 +24,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const res = dbRegisterUser(parsed.data);
+    const res = await dbRegisterUser(parsed.data);
     if (!res.ok) {
       return NextResponse.json({ error: res.error }, { status: res.status });
     }

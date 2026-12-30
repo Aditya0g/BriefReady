@@ -14,8 +14,8 @@ export async function GET(request: NextRequest) {
   }
   try {
     return NextResponse.json({
-      orders: dbListOrdersForUser(user),
-      rev: dbGetRevision(),
+      orders: await dbListOrdersForUser(user),
+      rev: await dbGetRevision(),
     });
   } catch (err) {
     console.error("GET /api/orders error:", err);
@@ -45,7 +45,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const res = dbCreateOrderForUser(parsed.data, user);
+    const res = await dbCreateOrderForUser(parsed.data, user);
     if (!res.ok) {
       return NextResponse.json({ error: res.error }, { status: res.status });
     }
@@ -55,7 +55,7 @@ export async function POST(request: NextRequest) {
         order: res.order,
         thread: res.thread,
         brief: res.brief,
-        rev: dbGetRevision(),
+        rev: await dbGetRevision(),
       },
       { status: 201 }
     );

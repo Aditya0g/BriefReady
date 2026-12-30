@@ -35,11 +35,11 @@ export async function POST(request: NextRequest) {
     if (parsed.data.accountCert) {
       const cert = verifyAccountCertificate(parsed.data.accountCert);
       if (cert && cert.email === normalizedEmail) {
-        dbRestoreUserFromCertificate(cert);
+        await dbRestoreUserFromCertificate(cert);
       }
     }
 
-    const res = dbAuthenticateUser(normalizedEmail, parsed.data.password);
+    const res = await dbAuthenticateUser(normalizedEmail, parsed.data.password);
     if (!res.ok) {
       return NextResponse.json(
         { error: res.error, code: res.code },

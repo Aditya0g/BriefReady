@@ -28,7 +28,7 @@ export async function POST(
       );
     }
 
-    const res = dbRespondToOfferForUser(
+    const res = await dbRespondToOfferForUser(
       id,
       parsed.data.messageId,
       parsed.data.action ?? "accept",
@@ -44,7 +44,7 @@ export async function POST(
         thread: res.thread,
         order: res.order,
         brief: res.brief,
-        rev: dbGetRevision(),
+        rev: await dbGetRevision(),
       },
       { status: 201 }
     );
