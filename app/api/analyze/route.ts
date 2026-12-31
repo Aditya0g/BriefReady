@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { AnalyzeRequestSchema } from "@/lib/types";
 import { analyzeWithGemini } from "@/lib/gemini";
 import { analyzeWithMock } from "@/lib/mockAnalyzer";
+import { getRequestUser } from "@/lib/auth";
+import { checkRateLimit } from "@/lib/rateLimit";
 
 export async function GET() {
   return NextResponse.json({
@@ -10,6 +12,14 @@ export async function GET() {
 }
 
 export async function POST(request: NextRequest) {
+  const rl = checkRateLimit(request, {
+    scope: "ai:analyze",
+    limit: 12,
+    windowMs: 60_000,
+    userId: getRequestUser(request)?.id,
+  });
+  if (!rl.allowed) return rl.response;
+
   let body: unknown;
   try {
     body = await request.json();
