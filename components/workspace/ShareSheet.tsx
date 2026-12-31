@@ -6,6 +6,7 @@ import { Sheet } from "@/components/ui/Sheet";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
+import { useApp } from "@/components/AppProvider";
 import { encodeSharePayload } from "@/lib/shareLink";
 import type { Brief, ShareKind } from "@/lib/types";
 
@@ -49,6 +50,7 @@ export function ShareSheet({
   kind: ShareKind;
   onLinkCopied?: () => void;
 }) {
+  const { session } = useApp();
   const [mode, setMode] = useState<"short" | "hash">("short");
   const [shortUrl, setShortUrl] = useState("");
   const [hashUrl, setHashUrl] = useState("");
@@ -72,11 +74,17 @@ export function ShareSheet({
 
     const run = async () => {
       try {
+        const headers: Record<string, string> = {
+          "Content-Type": "application/json",
+        };
+        if (session?.token) {
+          headers.Authorization = `Bearer ${session.token}`;
+        }
         const [hashRes, serverRes] = await Promise.allSettled([
           encodeSharePayload(kind, brief),
           fetch("/api/share", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers,
             body: JSON.stringify({ kind, brief }),
           }).then(async (r) => {
             if (!r.ok) throw new Error("server share failed");
@@ -121,7 +129,7 @@ export function ShareSheet({
       cancelled = true;
       window.cancelAnimationFrame(frame);
     };
-  }, [open, kind, brief]);
+  }, [open, kind, brief, session?.token]);
 
   const activeUrl = mode === "short" ? shortUrl || hashUrl : hashUrl || shortUrl;
   const copy = KIND_COPY[kind];

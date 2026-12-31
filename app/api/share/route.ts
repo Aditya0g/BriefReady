@@ -1,8 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { ShareCreateRequestSchema } from "@/lib/types";
+import { getRequestUser } from "@/lib/auth";
 import { dbSaveShare } from "@/lib/serverDb";
 
 export async function POST(request: NextRequest) {
+  const user = getRequestUser(request);
+  if (!user) {
+    return NextResponse.json(
+      { error: "Sign in required to create share links." },
+      { status: 401 }
+    );
+  }
+
   let body: unknown;
   try {
     body = await request.json();

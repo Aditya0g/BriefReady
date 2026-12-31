@@ -3,8 +3,18 @@ import { GoogleGenAI, Type } from "@google/genai";
 import { SuggestTalentRequestSchema, type TalentMatch } from "@/lib/types";
 import { dbListServices } from "@/lib/serverDb";
 import { matchTalentToBrief } from "@/lib/talentMatcher";
+import { getRequestUser } from "@/lib/auth";
+import { checkRateLimit } from "@/lib/rateLimit";
 
 export async function POST(request: NextRequest) {
+  const rl = checkRateLimit(request, {
+    scope: "ai:suggest-talent",
+    limit: 12,
+    windowMs: 60_000,
+    userId: getRequestUser(request)?.id,
+  });
+  if (!rl.allowed) return rl.response;
+
   let body: unknown;
   try {
     body = await request.json();

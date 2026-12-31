@@ -23,6 +23,8 @@ export interface AccountCertificatePayload {
  * tokens signed on one serverless instance verify on every other instance
  * without relying on a single hardcoded public key in production.
  */
+let warnedMissingAuthSecret = false;
+
 function getAuthSecret(): string {
   const raw =
     process.env.BRIEFREADY_AUTH_SECRET?.trim() ||
@@ -30,8 +32,21 @@ function getAuthSecret(): string {
     process.env.STORAGE_SUPABASE_SERVICE_ROLE_KEY?.trim() ||
     process.env.SUPABASE_JWT_SECRET?.trim() ||
     process.env.POSTGRES_URL?.trim() ||
-    process.env.STORAGE_POSTGRES_URL?.trim() ||
-    "briefready-local-dev-hmac-key-v3";
+    process.env.STORAGE_POSTGRES_URL?.trim();
+
+  if (!raw) {
+    if (process.env.VERCEL_ENV === "production" && !warnedMissingAuthSecret) {
+      warnedMissingAuthSecret = true;
+      console.warn(
+        "[BriefReady Auth] No BRIEFREADY_AUTH_SECRET or Supabase/Postgres secret env var found in production. Set BRIEFREADY_AUTH_SECRET in Vercel Environment Variables."
+      );
+    }
+    return crypto
+      .createHash("sha256")
+      .update("briefready-auth:briefready-local-dev-hmac-key-v3")
+      .digest("hex");
+  }
+
   return crypto.createHash("sha256").update(`briefready-auth:${raw}`).digest("hex");
 }
 

@@ -2,8 +2,18 @@ import { NextRequest, NextResponse } from "next/server";
 import { UpdateReplyRequestSchema } from "@/lib/types";
 import { updateReplyWithGemini } from "@/lib/gemini";
 import { updateReplyWithMock } from "@/lib/mockAnalyzer";
+import { getRequestUser } from "@/lib/auth";
+import { checkRateLimit } from "@/lib/rateLimit";
 
 export async function POST(request: NextRequest) {
+  const rl = checkRateLimit(request, {
+    scope: "ai:update-reply",
+    limit: 12,
+    windowMs: 60_000,
+    userId: getRequestUser(request)?.id,
+  });
+  if (!rl.allowed) return rl.response;
+
   let body: unknown;
   try {
     body = await request.json();
