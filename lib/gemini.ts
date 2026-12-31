@@ -27,8 +27,9 @@ CRITICAL RULES:
 5. If something is vague or ambiguous (e.g. "quickly", "modern", "soon", "jaldi"), set status to "unclear" and provide 3–4 short suggested options in "suggestions".
 6. If something contains negation ("don't", "no", "without", "nahi") or uncertainty ("maybe", "might", "shayad"), set status to "needs_review" and explain why in "reviewReason".
 7. Omit any core dimension that is not mentioned at all in the message (code will automatically mark omitted dimensions as "To be confirmed").
-8. Flag scope contradictions (e.g., "simple one-page site" + "login, blog, payments") in "conflicts" with exact verbatim quotes.
-9. Return valid JSON matching the schema only.`;
+8. Flag scope contradictions (e.g., "simple one-page site" + "login, blog, payments") in "conflicts" with exact verbatim quotes. Deduplicate flagged keywords case-insensitively (never list both "checkout" and "Checkout").
+9. Reliably extract fields from structured headings and multi-line bullet lists (e.g., "Goals:", "Target Audience:", "Scope of Work & Deliverables:", "Decision-maker:", "Timeline:", "Budget:", "Pages:", "Hosting/Domain:") — keep every "quote" as an exact verbatim substring copied from the message.
+10. Return valid JSON matching the schema only.`;
 
 const AUDIT_SYSTEM_PROMPT = `You are BriefReady's second-pass skepticism auditor.
 Review the extracted brief items against the original client message.

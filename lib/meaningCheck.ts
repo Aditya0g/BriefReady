@@ -46,6 +46,19 @@ function findVerbatimSnippet(source: string, regex: RegExp): string | null {
   return match?.[0] ?? null;
 }
 
+function dedupeCaseInsensitive(values: string[]): string[] {
+  const seen = new Map<string, string>();
+  for (const raw of values) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (!seen.has(key)) {
+      seen.set(key, trimmed);
+    }
+  }
+  return Array.from(seen.values());
+}
+
 function makeConflictId(message: string): string {
   return `conflict-${message
     .toLowerCase()
@@ -124,10 +137,8 @@ export function runMeaningCheck(
     const key = message.toLowerCase();
     if (seenMessages.has(key)) return;
     seenMessages.add(key);
-    const verifiedQuotes = Array.from(
-      new Set(
-        quotes.filter((q): q is string => Boolean(q && sourceText.includes(q)))
-      )
+    const verifiedQuotes = dedupeCaseInsensitive(
+      quotes.filter((q): q is string => Boolean(q && sourceText.includes(q)))
     );
     conflicts.push({
       id: makeConflictId(message),
@@ -138,10 +149,8 @@ export function runMeaningCheck(
   };
 
   const simpleMatch = findVerbatimSnippet(sourceText, SIMPLE_SCOPE_PATTERN);
-  const complexMatches = Array.from(
-    new Set(
-      (sourceText.match(COMPLEX_FEATURE_PATTERN) ?? []).map((m) => m.trim())
-    )
+  const complexMatches = dedupeCaseInsensitive(
+    sourceText.match(COMPLEX_FEATURE_PATTERN) ?? []
   );
 
   if (simpleMatch && complexMatches.length > 0) {
