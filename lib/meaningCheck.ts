@@ -3,6 +3,26 @@ import type { BriefItem, Conflict } from "./types";
 const NEGATION_PATTERN =
   /\b(don't|dont|do not|doesn't|doesnt|didn't|didnt|no|not|without|never|nahi|nahin|mat|na)\b/i;
 
+/**
+ * Current-state descriptions and gerund phrases that contain words like "no",
+ * "don't", "not", or "without" but do NOT exclude a requested feature.
+ */
+const BENIGN_NEGATION_PATTERNS: RegExp[] = [
+  /\bno\s+(?:[a-z0-9-]+\s+){0,3}yet\b/gi,
+  /\b(?:don't|dont|do\s+not|doesn't|doesnt|does\s+not)\s+have\s+(?:a|an|any)?\s*(?:[a-z0-9-]+\s+){0,4}yet\b/gi,
+  /\bnot\s+yet\s+(?:built|launched|live|available|created|set\s+up|existing)\b/gi,
+  /\bwithout\s+[a-z]+ing\b/gi,
+  /\bnot\s+only\b/gi,
+];
+
+function stripBenignNegations(text: string): string {
+  let cleaned = text;
+  for (const pattern of BENIGN_NEGATION_PATTERNS) {
+    cleaned = cleaned.replace(pattern, " ");
+  }
+  return cleaned;
+}
+
 const HEDGE_PATTERN =
   /\b(maybe|might|perhaps|possibly|probably|hopefully|eventually|later|tbd|unsure|shayad|dekhte|sochenge|around|roughly|or so)\b|~/i;
 
@@ -82,8 +102,8 @@ export function runMeaningCheck(
     }
 
     const windowText = getWindow(sourceText, item.quote);
-    const negInQuote = item.quote.match(NEGATION_PATTERN);
-    const negInWindow = windowText.match(NEGATION_PATTERN);
+    const negInQuote = stripBenignNegations(item.quote).match(NEGATION_PATTERN);
+    const negInWindow = stripBenignNegations(windowText).match(NEGATION_PATTERN);
     const hedgeInQuote = item.quote.match(HEDGE_PATTERN);
     const hedgeInWindow = windowText.match(HEDGE_PATTERN);
 
