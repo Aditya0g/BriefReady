@@ -9,7 +9,7 @@ export const Input = React.forwardRef<
   return (
     <input
       ref={ref}
-      className={`w-full min-h-[44px] px-3.5 rounded-[12px] bg-[var(--surface)] text-[var(--label)] placeholder:text-[var(--label-3)] border border-[var(--separator-strong)] text-[15px] transition-hig focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:border-[var(--accent)] disabled:opacity-50 ${className}`}
+      className={`w-full min-h-[44px] px-3.5 rounded-[14px] bg-[var(--surface)] text-[var(--label)] placeholder:text-[var(--label-3)] border border-[var(--separator-strong)] text-[15px] transition-hig focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:border-[var(--accent)] disabled:opacity-50 ${className}`}
       {...props}
     />
   );
@@ -22,7 +22,7 @@ export const Textarea = React.forwardRef<
   return (
     <textarea
       ref={ref}
-      className={`w-full px-3.5 py-3 rounded-[12px] bg-[var(--surface)] text-[var(--label)] placeholder:text-[var(--label-3)] border border-[var(--separator-strong)] text-[15px] leading-relaxed transition-hig focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:border-[var(--accent)] disabled:opacity-50 resize-y ${className}`}
+      className={`w-full px-3.5 py-3 rounded-[14px] bg-[var(--surface)] text-[var(--label)] placeholder:text-[var(--label-3)] border border-[var(--separator-strong)] text-[15px] leading-relaxed transition-hig focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:border-[var(--accent)] disabled:opacity-50 resize-y ${className}`}
       {...props}
     />
   );

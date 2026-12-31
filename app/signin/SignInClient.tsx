@@ -2,10 +2,11 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Eye, EyeOff, FileCheck2, Loader2, ShieldAlert } from "lucide-react";
+import { Eye, EyeOff, Loader2, ShieldAlert } from "lucide-react";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { Input } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
+import { PlanetBackdrop } from "@/components/landing/PlanetBackdrop";
 import { LAST_EMAIL_KEY, useApp } from "@/components/AppProvider";
 import type { UserRole } from "@/lib/types";
 
@@ -130,137 +131,155 @@ export default function SignInClient() {
   };
 
   return (
-    <div className="flex-1 flex items-center justify-center px-4 py-12">
-      <div className="surface-card rounded-[22px] p-7 w-full max-w-[390px] space-y-5">
-        <div className="text-center">
-          <div className="w-10 h-10 rounded-[12px] bg-[var(--accent)] text-white inline-flex items-center justify-center mb-3">
-            <FileCheck2 className="w-5 h-5" aria-hidden="true" />
+    <div className="relative flex-1 flex items-center justify-center px-4 py-12 sm:py-16">
+      <PlanetBackdrop />
+
+      <div className="relative z-10 w-full max-w-[396px]">
+        <div className="gradient-border surface-card rounded-[26px] p-7 space-y-5 shadow-[var(--glass-shadow)]">
+          <div className="text-center">
+            <div className="inline-flex items-center gap-2 mb-4">
+              <span className="text-[var(--accent)] text-[13px] leading-none -translate-y-px" aria-hidden="true">
+                ▲
+              </span>
+              <span className="text-[13px] font-extrabold tracking-[0.14em] uppercase text-[var(--label)]">
+                BriefReady
+              </span>
+            </div>
+            <h1 className="text-[26px] font-extrabold tracking-[-0.025em] text-[var(--label)]">
+              {mode === "signin" ? "Welcome back" : "Create your account"}
+            </h1>
+            <p className="mt-1.5 text-[13.5px] text-[var(--label-2)]">
+              {mode === "signin"
+                ? "Sign in to sync briefs, orders, and messages."
+                : "Pick your role and start with clear briefs."}
+            </p>
           </div>
-          <h1 className="text-[24px] font-semibold tracking-[-0.025em] text-[var(--label)]">
-            {mode === "signin" ? "Sign in" : "Create account"}
-          </h1>
-        </div>
 
-        {mode === "signup" && (
-          <SegmentedControl<UserRole>
-            ariaLabel="Account role"
-            fullWidth
-            value={role}
-            onChange={setRole}
-            options={[
-              { value: "doer", label: "I do tasks" },
-              { value: "giver", label: "I give tasks" },
-            ]}
-          />
-        )}
-
-        <form onSubmit={handleSubmit} noValidate className="space-y-3">
           {mode === "signup" && (
-            <Input
-              id="auth-name"
-              type="text"
-              autoComplete="name"
-              aria-label="Name"
-              placeholder="Your name"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
+            <SegmentedControl<UserRole>
+              ariaLabel="Account role"
+              fullWidth
+              value={role}
+              onChange={setRole}
+              options={[
+                { value: "doer", label: "I do tasks" },
+                { value: "giver", label: "I give tasks" },
+              ]}
             />
           )}
 
-          <Input
-            id="auth-email"
-            type="email"
-            autoComplete="email"
-            aria-label="Email"
-            placeholder="Email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-          />
+          <form onSubmit={handleSubmit} noValidate className="space-y-3">
+            {mode === "signup" && (
+              <Input
+                id="auth-name"
+                type="text"
+                autoComplete="name"
+                aria-label="Name"
+                placeholder="Your name"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+            )}
 
-          <div className="relative">
             <Input
-              id="auth-password"
-              type={showPassword ? "text" : "password"}
-              autoComplete={mode === "signin" ? "current-password" : "new-password"}
-              aria-label="Password"
-              placeholder="Password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="pr-11"
+              id="auth-email"
+              type="email"
+              autoComplete="email"
+              aria-label="Email"
+              placeholder="Email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
             />
+
+            <div className="relative">
+              <Input
+                id="auth-password"
+                type={showPassword ? "text" : "password"}
+                autoComplete={mode === "signin" ? "current-password" : "new-password"}
+                aria-label="Password"
+                placeholder="Password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="pr-11"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={showPassword ? "Hide password" : "Show password"}
+                className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[38px] min-h-[38px] rounded-full inline-flex items-center justify-center text-[var(--label-3)] hover:text-[var(--label)] cursor-pointer"
+              >
+                {showPassword ? (
+                  <EyeOff className="w-4 h-4" aria-hidden="true" />
+                ) : (
+                  <Eye className="w-4 h-4" aria-hidden="true" />
+                )}
+              </button>
+            </div>
+
+            {error && (
+              <div role="alert" className="space-y-1.5 px-1">
+                <p className="text-[13px] text-[var(--status-review-fg)] flex items-start gap-1.5">
+                  <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>{error}</span>
+                </p>
+                {errorCode === "USER_NOT_FOUND" && (
+                  <button
+                    type="button"
+                    onClick={() => switchMode("signup", true)}
+                    className="text-[12.5px] font-semibold text-[var(--accent)] hover:underline cursor-pointer pl-5.5"
+                  >
+                    Create this account →
+                  </button>
+                )}
+              </div>
+            )}
+
+            <Button
+              type="submit"
+              variant="primary"
+              size="lg"
+              className="w-full"
+              disabled={submitting}
+            >
+              {submitting ? (
+                <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+              ) : (
+                "Continue"
+              )}
+            </Button>
+          </form>
+
+          <div className="space-y-2.5 pt-4 border-t border-[var(--separator)]">
+            <p className="text-center text-[11.5px] font-semibold uppercase tracking-[0.14em] text-[var(--label-3)]">
+              Or try it as a guest
+            </p>
+            <div className="grid grid-cols-2 gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={submitting}
+                onClick={() => void handleGuest("doer")}
+              >
+                Guest (Doer)
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={submitting}
+                onClick={() => void handleGuest("giver")}
+              >
+                Guest (Giver)
+              </Button>
+            </div>
+
             <button
               type="button"
-              onClick={() => setShowPassword((prev) => !prev)}
-              aria-label={showPassword ? "Hide password" : "Show password"}
-              className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[38px] min-h-[38px] rounded-full inline-flex items-center justify-center text-[var(--label-3)] hover:text-[var(--label)] cursor-pointer"
+              onClick={() => switchMode(mode === "signin" ? "signup" : "signin")}
+              className="w-full text-center text-[13px] font-semibold text-[var(--accent)] hover:underline cursor-pointer pt-1.5"
             >
-              {showPassword ? (
-                <EyeOff className="w-4 h-4" aria-hidden="true" />
-              ) : (
-                <Eye className="w-4 h-4" aria-hidden="true" />
-              )}
+              {mode === "signin" ? "Create account" : "Sign in"}
             </button>
           </div>
-
-          {error && (
-            <div role="alert" className="space-y-1.5 px-1">
-              <p className="text-[13px] text-[var(--status-review-fg)] flex items-start gap-1.5">
-                <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-                <span>{error}</span>
-              </p>
-              {errorCode === "USER_NOT_FOUND" && (
-                <button
-                  type="button"
-                  onClick={() => switchMode("signup", true)}
-                  className="text-[12.5px] font-semibold text-[var(--accent)] hover:underline cursor-pointer pl-5.5"
-                >
-                  Create this account →
-                </button>
-              )}
-            </div>
-          )}
-
-          <Button
-            type="submit"
-            variant="primary"
-            className="w-full"
-            disabled={submitting}
-          >
-            {submitting ? (
-              <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-            ) : (
-              "Continue"
-            )}
-          </Button>
-        </form>
-
-        <div className="space-y-2.5 pt-3 border-t border-[var(--separator)]">
-          <div className="grid grid-cols-2 gap-2">
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={submitting}
-              onClick={() => void handleGuest("doer")}
-            >
-              Guest (Doer)
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={submitting}
-              onClick={() => void handleGuest("giver")}
-            >
-              Guest (Giver)
-            </Button>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => switchMode(mode === "signin" ? "signup" : "signin")}
-            className="w-full text-center text-[13px] font-medium text-[var(--accent)] hover:underline cursor-pointer pt-1"
-          >
-            {mode === "signin" ? "Create account" : "Sign in"}
-          </button>
         </div>
       </div>
     </div>

@@ -262,7 +262,7 @@ export async function signInLocalAccount(
 // --- Settings ---
 
 export function loadSettings(): AppSettings {
-  return safeRead<AppSettings>(KEYS.settings, { theme: "system" });
+  return safeRead<AppSettings>(KEYS.settings, { theme: "dark" });
 }
 
 export function saveSettings(settings: AppSettings): void {

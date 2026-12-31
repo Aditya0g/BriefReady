@@ -42,7 +42,7 @@ export function AuthGuard({ children }: { children: React.ReactNode }) {
         </p>
         <Link
           href={signInHref}
-          className="inline-flex items-center gap-2 min-h-[44px] px-5 rounded-full bg-[var(--accent)] text-white font-medium text-[15px] hover:bg-[var(--accent-hover)] transition-hig focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+          className="inline-flex items-center gap-2 min-h-[44px] px-5 rounded-full bg-[var(--accent)] text-[var(--on-accent)] font-medium text-[15px] hover:bg-[var(--accent-hover)] transition-hig focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
         >
           <LogIn className="w-4 h-4" aria-hidden="true" />
           Continue to Sign In

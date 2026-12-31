@@ -266,7 +266,7 @@ function DashboardContent() {
           {isGiver ? (
             <Link
               href="/request/new"
-              className="inline-flex items-center justify-center gap-1.5 font-medium rounded-full transition-hig min-h-[40px] sm:min-h-[36px] px-4 text-[13.5px] bg-[var(--accent)] text-white hover:bg-[var(--accent-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+              className="inline-flex items-center justify-center gap-1.5 font-medium rounded-full transition-hig min-h-[40px] sm:min-h-[36px] px-4 text-[13.5px] bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
             >
               <ClipboardEdit className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Write Request</span>

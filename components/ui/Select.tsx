@@ -98,7 +98,7 @@ export function Select({
 
   const buttonBase = compact
     ? "inline-flex items-center justify-between gap-1 h-[28px] px-0 bg-transparent text-[13px] font-medium text-[var(--label-2)] hover:text-[var(--label)] cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-    : "w-full inline-flex items-center justify-between gap-2.5 h-[44px] px-3.5 rounded-[12px] bg-[var(--surface)] border border-[var(--separator-strong)] text-[14.5px] text-[var(--label)] hover:border-[var(--label-3)] cursor-pointer transition-hig focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]";
+    : "w-full inline-flex items-center justify-between gap-2.5 h-[44px] px-3.5 rounded-[14px] bg-[var(--surface)] border border-[var(--separator-strong)] text-[14.5px] text-[var(--label)] hover:border-[var(--label-3)] cursor-pointer transition-hig focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]";
 
   return (
     <div
@@ -128,7 +128,7 @@ export function Select({
         <div
           role="listbox"
           aria-label={ariaLabel}
-          className="absolute left-0 top-full mt-1.5 z-50 min-w-full w-max max-w-[320px] max-h-[260px] overflow-y-auto sheet-surface rounded-[12px] p-1"
+          className="absolute left-0 top-full mt-1.5 z-50 min-w-full w-max max-w-[320px] max-h-[260px] overflow-y-auto sheet-surface rounded-[16px] p-1.5"
         >
           {options.map((opt) => {
             const active = opt.value === currentValue;

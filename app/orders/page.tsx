@@ -169,7 +169,7 @@ function OrdersContent() {
         </div>
         <Link
           href={isDoer ? "/dashboard" : "/explore"}
-          className="inline-flex items-center justify-center h-[36px] px-4 rounded-full bg-[var(--accent)] text-white text-[13.5px] font-medium hover:bg-[var(--accent-hover)] transition-hig"
+          className="inline-flex items-center justify-center h-[36px] px-4 rounded-full bg-[var(--accent)] text-[var(--on-accent)] text-[13.5px] font-medium hover:bg-[var(--accent-hover)] transition-hig"
         >
           {isDoer ? "Open Briefs" : "Browse Talent"}
         </Link>
@@ -345,7 +345,7 @@ function OrdersContent() {
                   {order.status === "draft" ? (
                     <Link
                       href={`/checkout/${order.serviceId}`}
-                      className="inline-flex items-center h-[34px] px-3.5 rounded-full bg-[var(--accent)] text-white text-[12.5px] font-medium hover:bg-[var(--accent-hover)] transition-hig"
+                      className="inline-flex items-center h-[34px] px-3.5 rounded-full bg-[var(--accent)] text-[var(--on-accent)] text-[12.5px] font-medium hover:bg-[var(--accent-hover)] transition-hig"
                     >
                       Resume
                     </Link>

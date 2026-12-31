@@ -159,7 +159,7 @@ export function WorkExecutionPane({
                   aria-label={ms.done ? `Mark ${ms.title} incomplete` : `Complete ${ms.title}`}
                   className={`w-5 h-5 rounded-[6px] border inline-flex items-center justify-center shrink-0 transition-hig ${
                     ms.done
-                      ? "bg-[var(--status-confirmed-fg)] border-[var(--status-confirmed-fg)] text-white"
+                      ? "bg-[var(--status-confirmed-fg)] border-[var(--status-confirmed-fg)] text-[var(--on-accent)]"
                       : "border-[var(--separator-strong)] bg-[var(--surface)]"
                   } ${
                     isDoer && order.status !== "completed"
