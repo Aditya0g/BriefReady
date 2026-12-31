@@ -18,7 +18,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const code = dbSaveShare({
+  const code = await dbSaveShare({
     v: 1,
     kind: parsed.data.kind,
     brief: parsed.data.brief,

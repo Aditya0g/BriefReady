@@ -18,7 +18,7 @@ function detectCategory(message: string): Category {
     )
     .toLowerCase();
   if (
-    /\b(website|web site|site|landing page|one[- ]?page|webpage|web page|portfolio|bakery)\b/.test(
+    /\b(website|web site|site|landing page|one[- ]?page|webpage|web page|portfolio|bakery|e-?commerce|ecommerce|storefront|shopify|next\.?js|web app|saas)\b/.test(
       stripped
     )
   ) {
@@ -71,11 +71,564 @@ function deriveTitle(message: string, category: Category): string {
     return "Portfolio Website Brief";
   }
 
-  const firstSentence = message.split(/[.!?\n]/)[0]?.trim() ?? "";
-  if (firstSentence.length >= 6) {
-    return truncateAtWordBoundary(firstSentence, 52);
+  const lines = message
+    .split(/\r?\n/)
+    .map((l) => l.replace(/^#+\s*/, "").replace(/^\*{1,2}(.+?)\*{1,2}$/, "$1").trim())
+    .filter((l) => l.length > 0 && !/^[a-z0-9 &/\-]{2,40}:$/i.test(l));
+
+  const firstSentence = (lines[0] ?? message.split(/[.!?\n]/)[0] ?? "").trim();
+  const cleanedFirst = firstSentence
+    .replace(/^(?:project\s+(?:title|name|overview|summary)|title)\s*:\s*/i, "")
+    .trim();
+  if (cleanedFirst.length >= 6) {
+    return truncateAtWordBoundary(cleanedFirst, 52);
   }
   return `${category} Project Brief`;
+}
+
+interface TextLine {
+  start: number;
+  end: number;
+  raw: string;
+  trimmed: string;
+}
+
+function splitLinesWithOffsets(text: string): TextLine[] {
+  const lines: TextLine[] = [];
+  let cursor = 0;
+  while (cursor <= text.length) {
+    const nl = text.indexOf("\n", cursor);
+    const end = nl === -1 ? text.length : nl;
+    const rawWithCr = text.slice(cursor, end);
+    const raw = rawWithCr.endsWith("\r") ? rawWithCr.slice(0, -1) : rawWithCr;
+    const lineEnd = rawWithCr.endsWith("\r") ? end - 1 : end;
+    lines.push({
+      start: cursor,
+      end: lineEnd,
+      raw,
+      trimmed: raw.trim(),
+    });
+    if (nl === -1) break;
+    cursor = nl + 1;
+  }
+  return lines;
+}
+
+const BULLET_PREFIX_RE = /^(?:[-*•–—]|\d+[.)]|\[[ xX]\])\s+/;
+
+const SECTION_HEADING_ALIASES: Array<{ dimension: string; aliases: string[] }> = [
+  {
+    dimension: "Goal",
+    aliases: [
+      "goal",
+      "goals",
+      "objective",
+      "objectives",
+      "project goal",
+      "project goals",
+      "project objective",
+      "project objectives",
+      "purpose",
+      "mission",
+      "overview",
+      "project overview",
+      "summary",
+      "project summary",
+      "problem",
+      "problem statement",
+      "vision",
+    ],
+  },
+  {
+    dimension: "Audience",
+    aliases: [
+      "audience",
+      "target audience",
+      "users",
+      "target users",
+      "customers",
+      "target customers",
+      "who it's for",
+      "who it is for",
+      "demographics",
+      "personas",
+      "user personas",
+      "target market",
+    ],
+  },
+  {
+    dimension: "Deliverables",
+    aliases: [
+      "deliverable",
+      "deliverables",
+      "scope",
+      "scope of work",
+      "scope of work & deliverables",
+      "scope of work and deliverables",
+      "scope & deliverables",
+      "scope and deliverables",
+      "key deliverables",
+      "project scope",
+      "features",
+      "requirements",
+      "key requirements",
+      "what's included",
+      "whats included",
+      "inclusions",
+      "milestones",
+    ],
+  },
+  {
+    dimension: "Decision-maker",
+    aliases: [
+      "decision-maker",
+      "decision maker",
+      "decision-makers",
+      "decision makers",
+      "approver",
+      "approvers",
+      "stakeholder",
+      "stakeholders",
+      "sign-off",
+      "sign off",
+      "point of contact",
+      "poc",
+      "owner",
+      "project owner",
+      "client contact",
+      "contact person",
+      "approved by",
+      "approval",
+    ],
+  },
+  {
+    dimension: "Timeline",
+    aliases: [
+      "timeline",
+      "deadline",
+      "schedule",
+      "launch",
+      "launch date",
+      "target date",
+      "target launch",
+      "delivery",
+      "delivery date",
+      "timeframe",
+      "due date",
+      "milestones & timeline",
+      "timeline & milestones",
+    ],
+  },
+  {
+    dimension: "Budget",
+    aliases: [
+      "budget",
+      "pricing",
+      "cost",
+      "estimated budget",
+      "budget range",
+      "investment",
+      "spend",
+      "compensation",
+    ],
+  },
+  {
+    dimension: "Pages",
+    aliases: ["pages", "sitemap", "site structure", "screens", "views", "sections"],
+  },
+  {
+    dimension: "Content Source",
+    aliases: [
+      "content",
+      "content source",
+      "copy",
+      "copywriting",
+      "assets",
+      "media",
+      "images",
+    ],
+  },
+  {
+    dimension: "Login/Accounts",
+    aliases: [
+      "login",
+      "accounts",
+      "login/accounts",
+      "login & accounts",
+      "authentication",
+      "auth",
+      "user accounts",
+    ],
+  },
+  {
+    dimension: "Payments",
+    aliases: [
+      "payments",
+      "payment",
+      "billing",
+      "checkout",
+      "monetization",
+      "pricing/payments",
+      "e-commerce",
+      "ecommerce",
+    ],
+  },
+  {
+    dimension: "Hosting/Domain",
+    aliases: [
+      "hosting",
+      "domain",
+      "hosting/domain",
+      "hosting & domain",
+      "deployment",
+      "infrastructure",
+      "tech stack",
+      "stack",
+    ],
+  },
+  {
+    dimension: "Platforms",
+    aliases: ["platforms", "platform", "devices", "os", "supported platforms"],
+  },
+  {
+    dimension: "Core Features",
+    aliases: ["core features", "app features", "functionality", "mvp features"],
+  },
+  {
+    dimension: "Backend/Data",
+    aliases: ["backend", "backend/data", "database", "api", "integrations", "data"],
+  },
+  {
+    dimension: "Format",
+    aliases: [
+      "format",
+      "formats",
+      "file format",
+      "file formats",
+      "output format",
+      "deliverable format",
+    ],
+  },
+  {
+    dimension: "Brand Assets",
+    aliases: [
+      "brand assets",
+      "brand guidelines",
+      "branding",
+      "style guide",
+      "visual references",
+      "references",
+    ],
+  },
+  {
+    dimension: "Revisions",
+    aliases: ["revisions", "feedback rounds", "iterations"],
+  },
+  {
+    dimension: "Length",
+    aliases: ["length", "word count", "duration"],
+  },
+  {
+    dimension: "Tone",
+    aliases: ["tone", "voice", "tone of voice", "style"],
+  },
+  {
+    dimension: "Volume",
+    aliases: ["volume", "quantity", "cadence", "frequency"],
+  },
+  {
+    dimension: "Out of Scope",
+    aliases: ["out of scope", "exclusions", "not included", "non-goals"],
+  },
+];
+
+const HEADING_LOOKUP = new Map<string, string>();
+for (const entry of SECTION_HEADING_ALIASES) {
+  for (const alias of entry.aliases) {
+    HEADING_LOOKUP.set(alias, entry.dimension);
+  }
+}
+
+function normalizeHeadingKey(raw: string): string {
+  return raw
+    .replace(/^#+\s*/, "")
+    .replace(/^\d+[.)]\s*/, "")
+    .replace(/\*\*|__/g, "")
+    .replace(/\s+/g, " ")
+    .replace(/\s*[—–:\-]+$/, "")
+    .trim()
+    .toLowerCase();
+}
+
+function parseHeadingLine(
+  line: string,
+  category: Category
+): { dimension: string; inlineValue: string } | null {
+  const trimmed = line.trim();
+  if (!trimmed || BULLET_PREFIX_RE.test(trimmed)) return null;
+
+  // Strip optional leading markdown hashes & numbering first for matching
+  const withoutPrefix = trimmed.replace(/^#+\s*/, "").replace(/^\d+[.)]\s*/, "");
+
+  // Case 1: Bold heading with optional colon inside or outside (**Goals:** text / **Goals**: text)
+  const boldMatch = withoutPrefix.match(/^(?:\*\*|__)(.+?)(?:\*\*|__)\s*(?::\s*(.*))?$/);
+  if (boldMatch) {
+    const key = normalizeHeadingKey(boldMatch[1]);
+    const dim = resolveHeadingDimension(key, category);
+    if (dim) {
+      return { dimension: dim, inlineValue: (boldMatch[2] ?? "").trim() };
+    }
+  }
+
+  // Case 2: Standard "Heading: optional inline value"
+  const colonIdx = withoutPrefix.indexOf(":");
+  if (colonIdx > 0 && colonIdx <= 48) {
+    const candidate = withoutPrefix.slice(0, colonIdx);
+    const key = normalizeHeadingKey(candidate);
+    const dim = resolveHeadingDimension(key, category);
+    if (dim) {
+      const rest = withoutPrefix.slice(colonIdx + 1).replace(/^\*{1,2}/, "").trim();
+      return { dimension: dim, inlineValue: rest };
+    }
+  }
+
+  // Case 3: Standalone markdown heading or exact known section title line (e.g. "## Target Audience")
+  if (trimmed.startsWith("#") || /^(?:\*\*|__).+(?:\*\*|__)$/.test(withoutPrefix) || trimmed.length <= 42) {
+    const key = normalizeHeadingKey(withoutPrefix);
+    const dim = resolveHeadingDimension(key, category);
+    if (dim && (trimmed.startsWith("#") || !/[.!?]$/.test(trimmed))) {
+      return { dimension: dim, inlineValue: "" };
+    }
+  }
+
+  return null;
+}
+
+function resolveHeadingDimension(key: string, category: Category): string | null {
+  const mapped = HEADING_LOOKUP.get(key);
+  if (!mapped) return null;
+  if (mapped === "Login/Accounts" && category === "App") return "Accounts";
+  if (mapped === "Out of Scope") return "Out of Scope";
+  return mapped;
+}
+
+function formatSectionValue(lines: string[], maxLen = 190): string {
+  const cleaned = lines
+    .map((l) =>
+      l
+        .trim()
+        .replace(BULLET_PREFIX_RE, "")
+        .replace(/\*\*|__/g, "")
+        .replace(/\s+/g, " ")
+        .trim()
+    )
+    .filter((l) => l.length > 0);
+  if (cleaned.length === 0) return "";
+  const joined = cleaned.join("; ");
+  if (joined.length <= maxLen) return joined;
+  return truncateAtWordBoundary(joined, maxLen);
+}
+
+function classifySectionValue(
+  dimension: string,
+  value: string
+): {
+  status: "confirmed" | "unclear" | "needs_review";
+  suggestions?: string[];
+  reviewReason?: string;
+  blocking: boolean;
+} {
+  const lower = value.toLowerCase();
+
+  if (
+    /^(?:tbd|to be confirmed|to be decided|tbc|n\/a|none yet|unknown|pending|not sure|unsure|\?+)$/.test(
+      lower
+    )
+  ) {
+    return {
+      status: "unclear",
+      reviewReason: `${dimension} is marked as TBD / undecided.`,
+      blocking: true,
+    };
+  }
+
+  if (
+    /\b(not fixed|not decided|not set|abhi fix nahi|fix nahi|undecided)\b/i.test(
+      value
+    )
+  ) {
+    return {
+      status: "needs_review",
+      reviewReason: `${dimension} explicitly marked as not yet decided.`,
+      blocking: true,
+    };
+  }
+
+  if (dimension === "Timeline") {
+    const hasConcrete =
+      /\b\d+\s*(?:day|days|week|weeks|month|months|din|hafte|mahine)\b|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b|\bq[1-4]\b|\b20\d{2}\b|\d{1,2}\/\d{1,2}/i.test(
+        value
+      );
+    const hasVague =
+      /\b(quickly|asap|urgent|urgently|soon|fast|immediately|jaldi|fatafat|turant|flexible)\b/i.test(
+        value
+      );
+    if (hasVague && !hasConcrete) {
+      return {
+        status: "unclear",
+        suggestions: ["1 week", "2–3 weeks", "A fixed calendar date", "Something else"],
+        blocking: true,
+      };
+    }
+  }
+
+  if (dimension === "Budget") {
+    const hasAmount = /(?:₹|\$|€|£|rs\.?|inr|usd)\s*\d|\b\d[\d,]*\s*(?:k|lakh|lakhs|cr|usd|inr|dollars|rupees)\b/i.test(
+      value
+    );
+    const hasHedge = /\b(maybe|around|roughly|approx\.?|approximately|estimate|shayad)\b|~/i.test(
+      value
+    );
+    if (!hasAmount && /\b(tight|low|minimal|flexible|open|tbd)\b/i.test(value)) {
+      return {
+        status: "unclear",
+        suggestions: [
+          "Under $1,000 / ₹25k",
+          "$1,000–$3,000 / ₹25k–₹75k",
+          "Fixed ceiling amount",
+          "Something else",
+        ],
+        blocking: true,
+      };
+    }
+    if (hasAmount && hasHedge) {
+      return {
+        status: "needs_review",
+        reviewReason: "Uncertain / hedged budget figure — confirm firm budget cap.",
+        suggestions: [
+          "Fixed cap at stated amount",
+          "Flexible range (±20%)",
+          "Phase scope to fit budget",
+          "Something else",
+        ],
+        blocking: true,
+      };
+    }
+  }
+
+  return { status: "confirmed", blocking: false };
+}
+
+function extractStructuredSections(
+  text: string,
+  category: Category,
+  push: (
+    dimension: string,
+    value: string,
+    quote: string | null,
+    status: "confirmed" | "unclear" | "needs_review",
+    opts?: { suggestions?: string[]; reviewReason?: string; blocking?: boolean }
+  ) => void
+): Set<number> {
+  const lines = splitLinesWithOffsets(text);
+  const claimedLines = new Set<number>();
+
+  let i = 0;
+  while (i < lines.length) {
+    const heading = parseHeadingLine(lines[i].raw, category);
+    if (!heading) {
+      i++;
+      continue;
+    }
+
+    const startLineIdx = i;
+    const sectionStartOffset = lines[i].start;
+    let lastContentLineIdx = i;
+    const valueLines: string[] = [];
+    if (heading.inlineValue) {
+      valueLines.push(heading.inlineValue);
+    }
+
+    let j = i + 1;
+    while (j < lines.length) {
+      const next = lines[j];
+      if (parseHeadingLine(next.raw, category)) {
+        break;
+      }
+      if (next.trimmed.length === 0) {
+        // Allow a single blank line if the next non-blank line is a bullet item
+        const peek = lines[j + 1];
+        if (peek && BULLET_PREFIX_RE.test(peek.trimmed)) {
+          j++;
+          continue;
+        }
+        // If we haven't collected any body text yet, allow one blank line after heading
+        if (valueLines.length === 0 && peek && peek.trimmed.length > 0 && !parseHeadingLine(peek.raw, category)) {
+          j++;
+          continue;
+        }
+        break;
+      }
+
+      valueLines.push(next.trimmed);
+      lastContentLineIdx = j;
+      j++;
+    }
+
+    const cleanedValue = formatSectionValue(valueLines);
+    if (cleanedValue.length > 0) {
+      const quote = text.slice(sectionStartOffset, lines[lastContentLineIdx].end);
+      const classification = classifySectionValue(heading.dimension, cleanedValue);
+      push(heading.dimension, cleanedValue, quote, classification.status, {
+        suggestions: classification.suggestions,
+        reviewReason: classification.reviewReason,
+        blocking: classification.blocking,
+      });
+      for (let k = startLineIdx; k <= lastContentLineIdx; k++) {
+        claimedLines.add(k);
+      }
+    }
+
+    i = Math.max(j, i + 1);
+  }
+
+  return claimedLines;
+}
+
+function extractStandaloneBullets(
+  text: string,
+  claimedLines: Set<number>
+): { value: string; quote: string } | null {
+  const lines = splitLinesWithOffsets(text);
+  let runStart = -1;
+  let runEnd = -1;
+  const collected: string[] = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    if (claimedLines.has(i)) {
+      if (collected.length >= 2) break;
+      runStart = -1;
+      collected.length = 0;
+      continue;
+    }
+    if (BULLET_PREFIX_RE.test(lines[i].trimmed)) {
+      if (runStart === -1) runStart = i;
+      runEnd = i;
+      collected.push(lines[i].trimmed);
+    } else if (collected.length >= 2) {
+      break;
+    } else {
+      runStart = -1;
+      collected.length = 0;
+    }
+  }
+
+  if (collected.length >= 2 && runStart >= 0 && runEnd >= runStart) {
+    const value = formatSectionValue(collected);
+    const quote = text.slice(lines[runStart].start, lines[runEnd].end);
+    if (value && quote) return { value, quote };
+  }
+  return null;
 }
 
 function extractItemsFromText(
@@ -110,6 +663,9 @@ function extractItemsFromText(
       })
     );
   };
+
+  // --- 0. Structured sections & multi-line bullet lists (headings like Goals:, Target Audience:, Scope of Work & Deliverables:) ---
+  const claimedLines = extractStructuredSections(text, category, push);
 
   // --- Timeline ---
   const diwaliTimeline = matchVerbatim(
@@ -243,6 +799,10 @@ function extractItemsFromText(
     text,
     /site\s+for\s+our\s+bakery\s+where\s+customers\s+can\s+see\s+our\s+menu|bakery\s+website|for\s+our\s+bakery/i
   );
+  const generalGoal = matchVerbatim(
+    text,
+    /(?:we\s+need\s+(?:a|an|to)|looking\s+(?:for|to)|redesign\s+(?:our|the)|build\s+(?:a|an)|create\s+(?:a|an))\s+[^.\n]{8,110}/i
+  );
   const modernStyle = matchVerbatim(text, /\bmodern\s+website\b|\bmodern\b/i);
 
   if (portfolioWebsite) {
@@ -255,6 +815,26 @@ function extractItemsFromText(
     });
   } else if (bakeryGoal) {
     push("Goal", "Showcase bakery menu online", bakeryGoal, "confirmed", {
+      blocking: false,
+    });
+  } else if (modernStyle && !usedDimensions.has("Goal") && text.length < 120) {
+    push(
+      "Goal",
+      `Style described as "${modernStyle}" — aesthetic references missing`,
+      modernStyle,
+      "unclear",
+      {
+        suggestions: [
+          "Minimal & clean (Apple-like)",
+          "Bold & editorial",
+          "Share 2–3 reference sites",
+          "Something else",
+        ],
+        blocking: true,
+      }
+    );
+  } else if (generalGoal && !usedDimensions.has("Goal")) {
+    push("Goal", truncateAtWordBoundary(generalGoal, 140), generalGoal, "confirmed", {
       blocking: false,
     });
   } else if (modernStyle) {
@@ -376,7 +956,7 @@ function extractItemsFromText(
     push("Deliverables", "Image gallery", galleryOnly, "confirmed", {
       blocking: false,
     });
-  } else if (blogQuote && category === "Website") {
+  } else if (blogQuote && category === "Website" && !usedDimensions.has("Deliverables")) {
     push("Deliverables", "Blog section included", blogQuote, "unclear", {
       suggestions: [
         "Static posts updated by developer",
@@ -386,6 +966,13 @@ function extractItemsFromText(
       ],
       blocking: true,
     });
+  } else if (!usedDimensions.has("Deliverables")) {
+    const standaloneBullets = extractStandaloneBullets(text, claimedLines);
+    if (standaloneBullets) {
+      push("Deliverables", standaloneBullets.value, standaloneBullets.quote, "confirmed", {
+        blocking: false,
+      });
+    }
   }
 
   if (contentProvidedQuote && category === "Website") {
@@ -397,7 +984,7 @@ function extractItemsFromText(
   // --- Audience ---
   const audienceQuote = matchVerbatim(
     text,
-    /(?:for|targeting)\s+(?:our\s+)?(?:local\s+)?(?:customers|students|small businesses|b2b\s+teams|parents|gamers|founders|freelancers)/i
+    /(?:targeting|aimed\s+at|built\s+for|geared\s+towards?|designed\s+for)\s+[^.,;\n]{4,80}|(?:for|targeting)\s+(?:our\s+)?(?:local\s+)?(?:customers|students|small businesses|b2b\s+teams|parents|gamers|founders|freelancers)/i
   );
   if (audienceQuote) {
     push("Audience", audienceQuote, audienceQuote, "confirmed", {
@@ -438,7 +1025,7 @@ function extractItemsFromText(
   // --- Decision-maker ---
   const decisionMaker = matchVerbatim(
     text,
-    /(?:my\s+(?:boss|cofounder|co-founder|manager|partner)|founder|[A-Z][a-z]+)\s+will\s+(?:approve|sign\s+off|review)|I(?:'m|\s+am)\s+the\s+decision[- ]maker/i
+    /(?:my\s+(?:boss|cofounder|co-founder|manager|partner)|founder|[A-Z][a-z]+)\s+will\s+(?:approve|sign\s+off|review)|I(?:'m|\s+am)\s+the\s+decision[- ]maker|(?:approved\s+by|sign[- ]?off\s+(?:by|from)|final\s+approval\s+(?:by|from))\s+[^.,;\n]{2,60}/i
   );
   if (decisionMaker) {
     push("Decision-maker", decisionMaker, decisionMaker, "confirmed", {

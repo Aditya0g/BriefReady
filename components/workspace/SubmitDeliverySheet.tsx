@@ -1,10 +1,11 @@
 "use client";
 
 import React, { useRef, useState } from "react";
-import { Link2, Paperclip, Upload, X } from "lucide-react";
+import { Link2, Loader2, Paperclip, Upload, X } from "lucide-react";
 import { Sheet } from "@/components/ui/Sheet";
 import { Button } from "@/components/ui/Button";
 import { Input, Textarea } from "@/components/ui/Input";
+import { useApp } from "@/components/AppProvider";
 import type { ChatAttachment } from "@/lib/types";
 
 function formatFileSize(bytes: number): string {
@@ -24,33 +25,55 @@ export function SubmitDeliverySheet({
   orderCode: string;
   onSubmit: (note: string, attachments: ChatAttachment[]) => Promise<void>;
 }) {
+  const { session, showToast } = useApp();
   const fileRef = useRef<HTMLInputElement>(null);
   const [note, setNote] = useState("");
   const [linkInput, setLinkInput] = useState("");
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
+  const [uploading, setUploading] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
+
     const base: ChatAttachment = {
       name: file.name,
       size: formatFileSize(file.size),
       mimeType: file.type || undefined,
     };
-    if (file.size <= 1_400_000) {
-      const reader = new FileReader();
-      reader.onload = () => {
-        setAttachments((prev) => [
-          ...prev,
-          { ...base, url: typeof reader.result === "string" ? reader.result : undefined },
-        ]);
-      };
-      reader.readAsDataURL(file);
-    } else {
+
+    if (file.size > 4 * 1024 * 1024) {
+      showToast("File is over 4 MB — attached as name only, or paste a link.", "warning");
       setAttachments((prev) => [...prev, base]);
+      return;
     }
-    e.target.value = "";
+
+    setUploading(true);
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      const headers: Record<string, string> = {};
+      if (session?.token) {
+        headers.Authorization = `Bearer ${session.token}`;
+      }
+      const res = await fetch("/api/upload", {
+        method: "POST",
+        headers,
+        body: formData,
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { attachment?: ChatAttachment };
+        setAttachments((prev) => [...prev, data.attachment ?? base]);
+      } else {
+        setAttachments((prev) => [...prev, base]);
+      }
+    } catch {
+      setAttachments((prev) => [...prev, base]);
+    } finally {
+      setUploading(false);
+    }
   };
 
   const handleAddLink = () => {
@@ -130,11 +153,16 @@ export function SubmitDeliverySheet({
           />
           <button
             type="button"
+            disabled={uploading}
             onClick={() => fileRef.current?.click()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--separator)] text-[12.5px] font-medium text-[var(--label)] hover:opacity-85 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--separator)] text-[12.5px] font-medium text-[var(--label)] hover:opacity-85 disabled:opacity-60 cursor-pointer"
           >
-            <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-            Upload File
+            {uploading ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+            )}
+            {uploading ? "Uploading…" : "Upload File"}
           </button>
 
           {attachments.length > 0 && (

@@ -28,7 +28,7 @@ export async function PATCH(
       );
     }
 
-    const res = dbUpdateOrderForUser(id, parsed.data, user);
+    const res = await dbUpdateOrderForUser(id, parsed.data, user);
     if (!res.ok) {
       return NextResponse.json({ error: res.error }, { status: res.status });
     }
@@ -37,7 +37,7 @@ export async function PATCH(
       order: res.order,
       threads: res.threads,
       brief: res.brief,
-      rev: dbGetRevision(),
+      rev: await dbGetRevision(),
     });
   } catch (err) {
     console.error("PATCH /api/orders/[id] error:", err);

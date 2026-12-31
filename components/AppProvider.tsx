@@ -38,7 +38,7 @@ import {
 const AUTH_KEY = "briefready_auth_v3";
 const ACCOUNT_CERTS_KEY = "briefready_account_certs_v3";
 export const LAST_EMAIL_KEY = "briefready_last_email_v3";
-const POLL_INTERVAL_MS = 5000;
+const POLL_INTERVAL_MS = 20000;
 const FOCUS_DEBOUNCE_MS = 2500;
 const MUTATION_GRACE_MS = 1500;
 
@@ -76,7 +76,7 @@ interface AppContextValue {
     password: string,
     role: UserRole
   ) => Promise<{ ok: true; session: UserSession } | { ok: false; error: string }>;
-  continueAsGuest: (role?: UserRole) => Promise<UserSession>;
+  continueAsGuest: (role?: UserRole) => Promise<UserSession | null>;
   signOut: () => Promise<void>;
   settings: AppSettings;
   updateSettings: (patch: Partial<AppSettings>) => void;
@@ -996,7 +996,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
 
   const continueAsGuest = useCallback(
-    async (nextRole: UserRole = "doer"): Promise<UserSession> => {
+    async (nextRole: UserRole = "doer"): Promise<UserSession | null> => {
       const existingGuestId =
         sessionRef.current?.isGuest ? sessionRef.current.id : undefined;
       try {
@@ -1005,34 +1005,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ role: nextRole, existingGuestId }),
         });
-        if (res.ok) {
-          const data = (await res.json()) as {
-            session: UserSession;
-            token: string;
-          };
-          authEpochRef.current += 1;
-          clearInMemoryUserData();
-          applyAuthenticatedSession(data.session, data.token);
-          await syncNow(true);
-          return data.session;
+        if (!res.ok) {
+          showToast("Could not start guest session. Please try again.", "error");
+          return null;
         }
+        const data = (await res.json()) as {
+          session: UserSession;
+          token: string;
+        };
+        authEpochRef.current += 1;
+        clearInMemoryUserData();
+        applyAuthenticatedSession(data.session, data.token);
+        await syncNow(true);
+        return data.session;
       } catch {
-        // Fallback below
+        showToast("Network error starting guest session. Please try again.", "error");
+        return null;
       }
-      authEpochRef.current += 1;
-      const fallback: UserSession = {
-        id: existingGuestId ?? `guest-${Date.now().toString(36)}`,
-        email: "guest@local",
-        name: "Guest",
-        role: nextRole,
-        isGuest: true,
-        signedInAt: new Date().toISOString(),
-      };
-      setSessionState(fallback);
-      sessionRef.current = fallback;
-      return fallback;
     },
-    [applyAuthenticatedSession, clearInMemoryUserData, syncNow]
+    [applyAuthenticatedSession, clearInMemoryUserData, syncNow, showToast]
   );
 
   // Registered accounts keep a fixed role; only guests can toggle role

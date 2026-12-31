@@ -19,14 +19,20 @@ export interface AccountCertificatePayload {
 
 /**
  * Deterministic 256-bit HMAC signing key derived from BRIEFREADY_AUTH_SECRET
- * (or a stable built-in secret for zero-config deployments) so tokens signed on
- * one serverless instance / restart always verify on every other instance.
+ * (or the project's Supabase/Postgres secret env var on Vercel+Supabase) so
+ * tokens signed on one serverless instance verify on every other instance
+ * without relying on a single hardcoded public key in production.
  */
 function getAuthSecret(): string {
   const raw =
     process.env.BRIEFREADY_AUTH_SECRET?.trim() ||
-    "briefready-universal-hmac-signing-key-v3-stable";
-  return crypto.createHash("sha256").update(raw).digest("hex");
+    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
+    process.env.STORAGE_SUPABASE_SERVICE_ROLE_KEY?.trim() ||
+    process.env.SUPABASE_JWT_SECRET?.trim() ||
+    process.env.POSTGRES_URL?.trim() ||
+    process.env.STORAGE_POSTGRES_URL?.trim() ||
+    "briefready-local-dev-hmac-key-v3";
+  return crypto.createHash("sha256").update(`briefready-auth:${raw}`).digest("hex");
 }
 
 function toBase64Url(input: Buffer | string): string {

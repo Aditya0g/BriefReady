@@ -11,6 +11,16 @@ import {
   type AccountCertificatePayload,
 } from "./auth";
 import {
+  isPostgresConfigured,
+  pgCommitStateDiff,
+  pgGetRevision,
+  pgGetShare,
+  pgGetUserByEmail,
+  pgGetUserById,
+  pgLoadState,
+  pgSaveShare,
+} from "./pgStore";
+import {
   buildMilestonesFromBrief,
   countBlockingOpen,
   type Brief,
@@ -73,19 +83,23 @@ const globalForDb = globalThis as unknown as {
   __briefReadyWriteSeq?: number;
 };
 
+function createDemoBriefs(): Brief[] {
+  return createSeedBriefs().map((b) => ({
+    ...b,
+    isDemo: true,
+    ownerId: "demo-system",
+    ownerRole: "giver",
+    giverId: "demo-system",
+    visibility: "shared",
+  }));
+}
+
 function createInitialDb(): DatabaseState {
   return {
     version: 3,
     revision: 1,
     users: [],
-    briefs: createSeedBriefs().map((b) => ({
-      ...b,
-      isDemo: true,
-      ownerId: "demo-system",
-      ownerRole: "giver",
-      giverId: "demo-system",
-      visibility: "shared",
-    })),
+    briefs: createDemoBriefs(),
     services: SEED_SERVICES,
     orders: SEED_ORDERS.map((o) => ({ ...o, isDemo: true })),
     threads: SEED_THREADS.map((t) => ({ ...t, isDemo: true, participantIds: [] })),
@@ -206,7 +220,38 @@ function writeDb(state: DatabaseState): void {
   }
 }
 
-export function dbGetRevision(): number {
+async function loadDb(): Promise<{ db: DatabaseState; snapshot?: DatabaseState }> {
+  if (isPostgresConfigured()) {
+    const persisted = await pgLoadState(createDemoBriefs);
+    const db: DatabaseState = {
+      version: 3,
+      revision: persisted.revision,
+      users: persisted.users,
+      briefs: persisted.briefs,
+      services: SEED_SERVICES,
+      orders: persisted.orders,
+      threads: persisted.threads,
+      shares: persisted.shares,
+    };
+    return { db, snapshot: structuredClone(db) };
+  }
+  return { db: readDb() };
+}
+
+async function commitDb(state: DatabaseState, before?: DatabaseState): Promise<number> {
+  if (isPostgresConfigured() && before) {
+    const rev = await pgCommitStateDiff(before, state);
+    state.revision = rev;
+    return rev;
+  }
+  writeDb(state);
+  return state.revision;
+}
+
+export async function dbGetRevision(): Promise<number> {
+  if (isPostgresConfigured()) {
+    return pgGetRevision();
+  }
   return readDb().revision;
 }
 
@@ -228,20 +273,24 @@ function genShareCode(): string {
 
 // --- Users & Auth ---
 
-export function dbGetUserById(id: string): ServerUserRecord | null {
+export async function dbGetUserById(id: string): Promise<ServerUserRecord | null> {
+  if (isPostgresConfigured()) {
+    return pgGetUserById(id);
+  }
   const db = readDb();
   return db.users.find((u) => u.id === id) ?? null;
 }
 
-export function dbRegisterUser(input: {
+export async function dbRegisterUser(input: {
   name: string;
   email: string;
   password: string;
   role: UserRole;
-}):
+}): Promise<
   | { ok: true; session: UserSession; userRecord: ServerUserRecord }
-  | { ok: false; status: number; error: string } {
-  const db = readDb();
+  | { ok: false; status: number; error: string }
+> {
+  const { db, snapshot } = await loadDb();
   const email = input.email.trim().toLowerCase();
   if (db.users.some((u) => u.email === email)) {
     return {
@@ -261,7 +310,7 @@ export function dbRegisterUser(input: {
     createdAt: new Date().toISOString(),
   };
   db.users.push(record);
-  writeDb(db);
+  await commitDb(db, snapshot);
 
   return {
     ok: true,
@@ -277,10 +326,10 @@ export function dbRegisterUser(input: {
   };
 }
 
-export function dbRestoreUserFromCertificate(
+export async function dbRestoreUserFromCertificate(
   cert: AccountCertificatePayload
-): ServerUserRecord {
-  const db = readDb();
+): Promise<ServerUserRecord> {
+  const { db, snapshot } = await loadDb();
   const email = cert.email.trim().toLowerCase();
   const existing = db.users.find((u) => u.email === email || u.id === cert.id);
   if (existing) return existing;
@@ -295,24 +344,26 @@ export function dbRestoreUserFromCertificate(
     createdAt: cert.createdAt,
   };
   db.users.push(record);
-  writeDb(db);
+  await commitDb(db, snapshot);
   return record;
 }
 
-export function dbAuthenticateUser(
+export async function dbAuthenticateUser(
   emailInput: string,
   password: string
-):
+): Promise<
   | { ok: true; session: UserSession; userRecord: ServerUserRecord }
   | {
       ok: false;
       code: "USER_NOT_FOUND" | "WRONG_PASSWORD";
       status: number;
       error: string;
-    } {
-  const db = readDb();
+    }
+> {
   const email = emailInput.trim().toLowerCase();
-  const found = db.users.find((u) => u.email === email);
+  const found = isPostgresConfigured()
+    ? await pgGetUserByEmail(email)
+    : readDb().users.find((u) => u.email === email) ?? null;
   if (!found) {
     return {
       ok: false,
@@ -603,19 +654,19 @@ function sanitizeBriefForViewer(
 
 // --- Briefs ---
 
-export function dbListBriefsForUser(user: UserSession): Brief[] {
-  const db = readDb();
+export async function dbListBriefsForUser(user: UserSession): Promise<Brief[]> {
+  const { db } = await loadDb();
   return db.briefs
     .filter((b) => canUserViewBrief(b, user))
     .map((b) => sanitizeBriefForViewer(db, b, user))
     .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
 }
 
-export function dbGetBriefForUser(
+export async function dbGetBriefForUser(
   id: string,
   user: UserSession
-): { ok: true; brief: Brief } | { ok: false; status: number; error: string } {
-  const db = readDb();
+): Promise<{ ok: true; brief: Brief } | { ok: false; status: number; error: string }> {
+  const { db } = await loadDb();
   const brief = db.briefs.find((b) => b.id === id);
   if (!brief) {
     return { ok: false, status: 404, error: "Brief not found." };
@@ -626,16 +677,16 @@ export function dbGetBriefForUser(
   return { ok: true, brief: sanitizeBriefForViewer(db, brief, user) };
 }
 
-export function dbGetBriefRaw(id: string): Brief | null {
-  const db = readDb();
+export async function dbGetBriefRaw(id: string): Promise<Brief | null> {
+  const { db } = await loadDb();
   return db.briefs.find((b) => b.id === id) ?? null;
 }
 
-export function dbUpsertBriefForUser(
+export async function dbUpsertBriefForUser(
   brief: Brief,
   user: UserSession
-): { ok: true; brief: Brief } | { ok: false; status: number; error: string } {
-  const db = readDb();
+): Promise<{ ok: true; brief: Brief } | { ok: false; status: number; error: string }> {
+  const { db, snapshot } = await loadDb();
   const idx = db.briefs.findIndex((b) => b.id === brief.id);
   const existing = idx >= 0 ? db.briefs[idx] : undefined;
 
@@ -700,15 +751,15 @@ export function dbUpsertBriefForUser(
   } else {
     db.briefs.unshift(next);
   }
-  writeDb(db);
+  await commitDb(db, snapshot);
   return { ok: true, brief: sanitizeBriefForViewer(db, next, user) };
 }
 
-export function dbDeleteBriefForUser(
+export async function dbDeleteBriefForUser(
   id: string,
   user: UserSession
-): { ok: true } | { ok: false; status: number; error: string } {
-  const db = readDb();
+): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
+  const { db, snapshot } = await loadDb();
   const existing = db.briefs.find((b) => b.id === id);
   if (!existing) {
     return { ok: false, status: 404, error: "Brief not found." };
@@ -721,13 +772,21 @@ export function dbDeleteBriefForUser(
     };
   }
   db.briefs = db.briefs.filter((b) => b.id !== id);
-  writeDb(db);
+  await commitDb(db, snapshot);
   return { ok: true };
 }
 
 // --- Shares ---
 
-export function dbSaveShare(payload: SharePayload): string {
+export async function dbSaveShare(payload: SharePayload): Promise<string> {
+  if (isPostgresConfigured()) {
+    let code = genShareCode();
+    while (await pgGetShare(code)) {
+      code = genShareCode();
+    }
+    await pgSaveShare(code, payload);
+    return code;
+  }
   const db = readDb();
   let code = genShareCode();
   while (db.shares[code]) {
@@ -738,7 +797,10 @@ export function dbSaveShare(payload: SharePayload): string {
   return code;
 }
 
-export function dbGetShare(code: string): SharePayload | null {
+export async function dbGetShare(code: string): Promise<SharePayload | null> {
+  if (isPostgresConfigured()) {
+    return pgGetShare(code);
+  }
   const db = readDb();
   return db.shares[code] ?? null;
 }
@@ -755,8 +817,7 @@ export interface ServiceQuery {
 }
 
 export function dbListServices(query: ServiceQuery = {}): ServiceItem[] {
-  const db = readDb();
-  let list = [...db.services];
+  let list = [...SEED_SERVICES];
 
   if (query.category && query.category !== "All") {
     const cat = query.category.toLowerCase();
@@ -804,8 +865,7 @@ export function dbListServices(query: ServiceQuery = {}): ServiceItem[] {
 }
 
 export function dbGetService(id: string): ServiceItem | null {
-  const db = readDb();
-  return db.services.find((s) => s.id === id) ?? null;
+  return SEED_SERVICES.find((s) => s.id === id) ?? null;
 }
 
 // --- Thread Lookup (strictly scoped by participants) ---
@@ -918,16 +978,18 @@ function findOrCreateThread(
 
 // --- Orders ---
 
-export function dbListOrdersForUser(user: UserSession): MarketplaceOrder[] {
-  const db = readDb();
+export async function dbListOrdersForUser(
+  user: UserSession
+): Promise<MarketplaceOrder[]> {
+  const { db } = await loadDb();
   return db.orders.filter((o) => canUserAccessOrder(o, user));
 }
 
-export function dbGetOrderForUser(
+export async function dbGetOrderForUser(
   id: string,
   user: UserSession
-): MarketplaceOrder | null {
-  const db = readDb();
+): Promise<MarketplaceOrder | null> {
+  const { db } = await loadDb();
   const order = db.orders.find((o) => o.id === id);
   if (!order || !canUserAccessOrder(order, user)) return null;
   return order;
@@ -948,7 +1010,7 @@ function pickServiceForBrief(db: DatabaseState, brief?: Brief): ServiceItem {
   return db.services[0];
 }
 
-export function dbCreateOrderForUser(
+export async function dbCreateOrderForUser(
   input: {
     mode?: "checkout" | "start_now" | "send_proposal";
     serviceId?: string;
@@ -968,15 +1030,16 @@ export function dbCreateOrderForUser(
     asDraft?: boolean;
   },
   user: UserSession
-):
+): Promise<
   | {
       ok: true;
       order: MarketplaceOrder;
       thread?: ConversationThread;
       brief?: Brief;
     }
-  | { ok: false; status: number; error: string } {
-  const db = readDb();
+  | { ok: false; status: number; error: string }
+> {
+  const { db, snapshot } = await loadDb();
   const mode = input.mode ?? "checkout";
   let brief = input.briefId
     ? db.briefs.find((b) => b.id === input.briefId)
@@ -1246,11 +1309,11 @@ export function dbCreateOrderForUser(
     }
   }
 
-  writeDb(db);
+  await commitDb(db, snapshot);
   return { ok: true, order, thread: updatedThread, brief: updatedBrief };
 }
 
-export function dbUpdateOrderForUser(
+export async function dbUpdateOrderForUser(
   id: string,
   patch: {
     action:
@@ -1272,15 +1335,16 @@ export function dbUpdateOrderForUser(
     briefSnapshot?: Brief;
   },
   user: UserSession
-):
+): Promise<
   | {
       ok: true;
       order: MarketplaceOrder;
       threads: ConversationThread[];
       brief?: Brief;
     }
-  | { ok: false; status: number; error: string } {
-  const db = readDb();
+  | { ok: false; status: number; error: string }
+> {
+  const { db, snapshot } = await loadDb();
   const order = restoreOrderSnapshotIfMissing(
     db,
     id,
@@ -1522,7 +1586,7 @@ export function dbUpdateOrderForUser(
     if (patch.briefGoals !== undefined) order.briefGoals = patch.briefGoals;
   }
 
-  writeDb(db);
+  await commitDb(db, snapshot);
   return {
     ok: true,
     order,
@@ -1533,22 +1597,24 @@ export function dbUpdateOrderForUser(
 
 // --- Threads & Messages ---
 
-export function dbListThreadsForUser(user: UserSession): ConversationThread[] {
-  const db = readDb();
+export async function dbListThreadsForUser(
+  user: UserSession
+): Promise<ConversationThread[]> {
+  const { db } = await loadDb();
   return db.threads.filter((t) => canUserAccessThread(t, user));
 }
 
-export function dbGetThreadForUser(
+export async function dbGetThreadForUser(
   id: string,
   user: UserSession
-): ConversationThread | null {
-  const db = readDb();
+): Promise<ConversationThread | null> {
+  const { db } = await loadDb();
   const existing = db.threads.find((t) => t.id === id);
   if (!existing || !canUserAccessThread(existing, user)) return null;
   return existing;
 }
 
-export function dbEnsureThreadForUser(
+export async function dbEnsureThreadForUser(
   input: {
     sellerName?: string;
     sellerAvatar?: string;
@@ -1559,8 +1625,11 @@ export function dbEnsureThreadForUser(
     initialMessage?: string;
   },
   user: UserSession
-): { ok: true; thread: ConversationThread; brief?: Brief } | { ok: false; status: number; error: string } {
-  const db = readDb();
+): Promise<
+  | { ok: true; thread: ConversationThread; brief?: Brief }
+  | { ok: false; status: number; error: string }
+> {
+  const { db, snapshot } = await loadDb();
   const brief = input.briefId
     ? db.briefs.find((b) => b.id === input.briefId)
     : undefined;
@@ -1613,7 +1682,7 @@ export function dbEnsureThreadForUser(
     thread.unreadBy = user.role === "giver" ? "doer" : "giver";
   }
 
-  writeDb(db);
+  await commitDb(db, snapshot);
   return {
     ok: true,
     thread,
@@ -1621,7 +1690,7 @@ export function dbEnsureThreadForUser(
   };
 }
 
-export function dbAppendMessageForUser(
+export async function dbAppendMessageForUser(
   threadId: string,
   input: {
     clientMessageId?: string;
@@ -1640,8 +1709,10 @@ export function dbAppendMessageForUser(
     fullThreadSnapshot?: ConversationThread;
   },
   user: UserSession
-): { ok: true; thread: ConversationThread } | { ok: false; status: number; error: string } {
-  const db = readDb();
+): Promise<
+  { ok: true; thread: ConversationThread } | { ok: false; status: number; error: string }
+> {
+  const { db, snapshot } = await loadDb();
   const { thread, mutated } = restoreThreadSnapshotIfMissing(
     db,
     threadId,
@@ -1659,7 +1730,7 @@ export function dbAppendMessageForUser(
     input.clientMessageId &&
     thread.messages.some((m) => m.id === input.clientMessageId)
   ) {
-    if (mutated) writeDb(db);
+    if (mutated) await commitDb(db, snapshot);
     return { ok: true, thread };
   }
 
@@ -1732,19 +1803,19 @@ export function dbAppendMessageForUser(
   thread.unread = true;
   thread.unreadBy = user.role === "giver" ? "doer" : "giver";
 
-  writeDb(db);
+  await commitDb(db, snapshot);
   return { ok: true, thread };
 }
 
-export function dbAppendSpecialistReplyForUser(
+export async function dbAppendSpecialistReplyForUser(
   threadId: string,
   reply: {
     text: string;
     offer?: { title: string; price: number; deliveryDays: number };
   },
   user: UserSession
-): ConversationThread | null {
-  const db = readDb();
+): Promise<ConversationThread | null> {
+  const { db, snapshot } = await loadDb();
   const thread = db.threads.find((t) => t.id === threadId);
   if (!thread || !canUserAccessThread(thread, user) || !thread.isSpecialist) {
     return null;
@@ -1777,15 +1848,15 @@ export function dbAppendSpecialistReplyForUser(
   thread.unread = false;
   thread.unreadBy = null;
 
-  writeDb(db);
+  await commitDb(db, snapshot);
   return thread;
 }
 
-export function dbMarkThreadReadForUser(
+export async function dbMarkThreadReadForUser(
   threadId: string,
   user: UserSession
-): ConversationThread | null {
-  const db = readDb();
+): Promise<ConversationThread | null> {
+  const { db, snapshot } = await loadDb();
   const thread = db.threads.find((t) => t.id === threadId);
   if (!thread || !canUserAccessThread(thread, user)) return null;
   if (
@@ -1795,43 +1866,44 @@ export function dbMarkThreadReadForUser(
   ) {
     thread.unread = false;
     thread.unreadBy = null;
-    writeDb(db);
+    await commitDb(db, snapshot);
   }
   return thread;
 }
 
-export function dbEnsureThreadSnapshotForUser(
+export async function dbEnsureThreadSnapshotForUser(
   threadId: string,
-  snapshot: ConversationThread | undefined,
+  snapshotInput: ConversationThread | undefined,
   user: UserSession
-): ConversationThread | null {
-  const db = readDb();
+): Promise<ConversationThread | null> {
+  const { db, snapshot } = await loadDb();
   const { thread, mutated } = restoreThreadSnapshotIfMissing(
     db,
     threadId,
-    snapshot,
+    snapshotInput,
     user
   );
   if (!thread || !canUserAccessThread(thread, user)) return null;
-  if (mutated) writeDb(db);
+  if (mutated) await commitDb(db, snapshot);
   return thread;
 }
 
-export function dbRespondToOfferForUser(
+export async function dbRespondToOfferForUser(
   threadId: string,
   messageId: string,
   action: "accept" | "decline",
   user: UserSession,
   fullThreadSnapshot?: ConversationThread
-):
+): Promise<
   | {
       ok: true;
       thread: ConversationThread;
       order?: MarketplaceOrder;
       brief?: Brief;
     }
-  | { ok: false; status: number; error: string } {
-  const db = readDb();
+  | { ok: false; status: number; error: string }
+> {
+  const { db, snapshot } = await loadDb();
   const { thread } = restoreThreadSnapshotIfMissing(
     db,
     threadId,
@@ -1874,7 +1946,7 @@ export function dbRespondToOfferForUser(
       text: `Declined offer "${msg.offer.title}" ($${msg.offer.price}).`,
       time: formatNowTime(),
     });
-    writeDb(db);
+    await commitDb(db, snapshot);
     return { ok: true, thread };
   }
 
@@ -1970,7 +2042,7 @@ export function dbRespondToOfferForUser(
     time: formatNowTime(),
   });
 
-  writeDb(db);
+  await commitDb(db, snapshot);
   return {
     ok: true,
     thread,
@@ -1983,14 +2055,14 @@ export function dbRespondToOfferForUser(
  * Resets ONLY the calling user's own briefs, orders, and threads.
  * Never deletes other users' accounts or private data.
  */
-export function dbResetUserData(user: UserSession): {
+export async function dbResetUserData(user: UserSession): Promise<{
   briefs: Brief[];
   services: ServiceItem[];
   orders: MarketplaceOrder[];
   threads: ConversationThread[];
   rev: number;
-} {
-  const db = readDb();
+}> {
+  const { db, snapshot } = await loadDb();
   db.briefs = db.briefs.filter(
     (b) => b.isDemo || b.ownerId !== user.id
   );
@@ -2002,17 +2074,20 @@ export function dbResetUserData(user: UserSession): {
       t.isDemo ||
       !(t.participantIds?.includes(user.id) || t.giverId === user.id || t.doerId === user.id)
   );
-  writeDb(db);
+  await commitDb(db, snapshot);
   return {
-    briefs: dbListBriefsForUser(user),
-    services: db.services,
-    orders: dbListOrdersForUser(user),
-    threads: dbListThreadsForUser(user),
+    briefs: db.briefs
+      .filter((b) => canUserViewBrief(b, user))
+      .map((b) => sanitizeBriefForViewer(db, b, user))
+      .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || "")),
+    services: SEED_SERVICES,
+    orders: db.orders.filter((o) => canUserAccessOrder(o, user)),
+    threads: db.threads.filter((t) => canUserAccessThread(t, user)),
     rev: db.revision,
   };
 }
 
-export function dbHydrateFromClientForUser(
+export async function dbHydrateFromClientForUser(
   input: {
     briefs?: Brief[];
     orders?: MarketplaceOrder[];
@@ -2020,7 +2095,7 @@ export function dbHydrateFromClientForUser(
   },
   user: UserSession
 ) {
-  const db = readDb();
+  const { db, snapshot } = await loadDb();
   let changed = false;
 
   if (Array.isArray(input.briefs)) {
@@ -2101,13 +2176,31 @@ export function dbHydrateFromClientForUser(
   }
 
   if (changed) {
-    writeDb(db);
+    await commitDb(db, snapshot);
   }
-  return dbGetSyncPayloadForUser(user, -1);
+  return {
+    unchanged: false as const,
+    rev: db.revision,
+    briefs: db.briefs
+      .filter((b) => canUserViewBrief(b, user))
+      .map((b) => sanitizeBriefForViewer(db, b, user))
+      .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || "")),
+    orders: db.orders.filter((o) => canUserAccessOrder(o, user)),
+    threads: db.threads.filter((t) => canUserAccessThread(t, user)),
+  };
 }
 
-export function dbGetSyncPayloadForUser(user: UserSession, clientRev: number) {
-  const db = readDb();
+export async function dbGetSyncPayloadForUser(
+  user: UserSession,
+  clientRev: number
+) {
+  if (isPostgresConfigured() && clientRev > 0) {
+    const currentRev = await pgGetRevision();
+    if (clientRev === currentRev) {
+      return { unchanged: true as const, rev: currentRev };
+    }
+  }
+  const { db } = await loadDb();
   if (clientRev > 0 && clientRev === db.revision) {
     return { unchanged: true as const, rev: db.revision };
   }

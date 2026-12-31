@@ -7,7 +7,7 @@ export async function GET(
   context: { params: Promise<{ code: string }> }
 ) {
   const { code } = await context.params;
-  const payload = dbGetShare(code);
+  const payload = await dbGetShare(code);
   if (!payload) {
     return NextResponse.json({ error: "Share link not found." }, { status: 404 });
   }

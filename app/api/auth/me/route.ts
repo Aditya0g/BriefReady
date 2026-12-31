@@ -10,7 +10,7 @@ export async function GET(request: NextRequest) {
   const token = getRequestToken(request) ?? undefined;
   try {
     if (!tokenUser.isGuest) {
-      const record = dbGetUserById(tokenUser.id);
+      const record = await dbGetUserById(tokenUser.id);
       if (record) {
         return NextResponse.json({
           session: {

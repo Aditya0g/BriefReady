@@ -51,8 +51,24 @@ function RequestComposerInner() {
   const extraDims = dims.filter((d) => !PRIMARY_DIMS.includes(d));
 
   const gapPreview = useMemo(() => {
+    const detailsText = summary.trim();
+    const detailsMock = detailsText
+      ? analyzeWithMock(detailsText, category)
+      : null;
+    const detectedFromDetails = new Map<string, { value: string; status: string }>();
+    if (detailsMock) {
+      for (const item of detailsMock.items) {
+        if (item.status !== "missing") {
+          detectedFromDetails.set(item.dimension, {
+            value: item.value,
+            status: item.status,
+          });
+        }
+      }
+    }
+
     const combinedParts: string[] = [];
-    if (summary.trim()) combinedParts.push(summary.trim());
+    if (detailsText) combinedParts.push(detailsText);
     for (const d of dims) {
       const val = fields[d]?.trim();
       if (val) combinedParts.push(`${d}: ${val}`);
@@ -60,7 +76,7 @@ function RequestComposerInner() {
     const sourceMessage = combinedParts.join("\n");
     const mock = analyzeWithMock(sourceMessage || " ", category);
 
-    const items = dims.map((dim) => {
+    const coreItems = dims.map((dim) => {
       const explicitVal = fields[dim]?.trim();
       if (explicitVal) {
         return createBriefItem({
@@ -73,7 +89,10 @@ function RequestComposerInner() {
           blocking: false,
         });
       }
-      const fromMock = mock.items.find((i) => i.dimension === dim);
+      // Fallback: auto-populate from Details text before marking Missing
+      const fromMock =
+        mock.items.find((i) => i.dimension === dim && i.status !== "missing") ??
+        detailsMock?.items.find((i) => i.dimension === dim && i.status !== "missing");
       return (
         fromMock ??
         createBriefItem({
@@ -86,10 +105,17 @@ function RequestComposerInner() {
       );
     });
 
+    const coreSet = new Set(dims.map((d) => d.toLowerCase()));
+    const extraExtracted = mock.items.filter(
+      (i) => i.status !== "missing" && !coreSet.has(i.dimension.toLowerCase())
+    );
+    const items = [...coreItems, ...extraExtracted];
+
     return {
       sourceMessage,
       items,
       conflicts: mock.conflicts,
+      detectedFromDetails,
       openCount: countBlockingOpen(items),
     };
   }, [category, summary, fields, dims]);
@@ -233,24 +259,32 @@ function RequestComposerInner() {
 
           <div className="pt-2 border-t border-[var(--separator)] space-y-4">
             <div className="grid sm:grid-cols-3 gap-3.5">
-              {topDims.map((dim) => (
-                <div key={dim}>
-                  <label
-                    htmlFor={`req-dim-${dim}`}
-                    className="block text-[13px] font-medium text-[var(--label-2)] mb-1"
-                  >
-                    {dim}
-                  </label>
-                  <Input
-                    id={`req-dim-${dim}`}
-                    placeholder="Optional"
-                    value={fields[dim] ?? ""}
-                    onChange={(e) =>
-                      setFields((prev) => ({ ...prev, [dim]: e.target.value }))
-                    }
-                  />
-                </div>
-              ))}
+              {topDims.map((dim) => {
+                const auto = !fields[dim]?.trim()
+                  ? gapPreview.detectedFromDetails.get(dim)
+                  : undefined;
+                const autoLabel = auto
+                  ? `From Details: ${auto.value.length > 26 ? `${auto.value.slice(0, 26)}…` : auto.value}`
+                  : "Optional";
+                return (
+                  <div key={dim}>
+                    <label
+                      htmlFor={`req-dim-${dim}`}
+                      className="block text-[13px] font-medium text-[var(--label-2)] mb-1"
+                    >
+                      {dim}
+                    </label>
+                    <Input
+                      id={`req-dim-${dim}`}
+                      placeholder={autoLabel}
+                      value={fields[dim] ?? ""}
+                      onChange={(e) =>
+                        setFields((prev) => ({ ...prev, [dim]: e.target.value }))
+                      }
+                    />
+                  </div>
+                );
+              })}
             </div>
 
             {extraDims.length > 0 && (
@@ -273,27 +307,35 @@ function RequestComposerInner() {
 
                 {showMoreDims && (
                   <div className="mt-3 grid sm:grid-cols-2 gap-3.5">
-                    {extraDims.map((dim) => (
-                      <div key={dim}>
-                        <label
-                          htmlFor={`req-dim-${dim}`}
-                          className="block text-[13px] font-medium text-[var(--label-2)] mb-1"
-                        >
-                          {dim}
-                        </label>
-                        <Input
-                          id={`req-dim-${dim}`}
-                          placeholder="To be confirmed"
-                          value={fields[dim] ?? ""}
-                          onChange={(e) =>
-                            setFields((prev) => ({
-                              ...prev,
-                              [dim]: e.target.value,
-                            }))
-                          }
-                        />
-                      </div>
-                    ))}
+                    {extraDims.map((dim) => {
+                      const auto = !fields[dim]?.trim()
+                        ? gapPreview.detectedFromDetails.get(dim)
+                        : undefined;
+                      const autoLabel = auto
+                        ? `From Details: ${auto.value.length > 34 ? `${auto.value.slice(0, 34)}…` : auto.value}`
+                        : "To be confirmed";
+                      return (
+                        <div key={dim}>
+                          <label
+                            htmlFor={`req-dim-${dim}`}
+                            className="block text-[13px] font-medium text-[var(--label-2)] mb-1"
+                          >
+                            {dim}
+                          </label>
+                          <Input
+                            id={`req-dim-${dim}`}
+                            placeholder={autoLabel}
+                            value={fields[dim] ?? ""}
+                            onChange={(e) =>
+                              setFields((prev) => ({
+                                ...prev,
+                                [dim]: e.target.value,
+                              }))
+                            }
+                          />
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>

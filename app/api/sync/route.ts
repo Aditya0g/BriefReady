@@ -14,7 +14,7 @@ export async function GET(request: NextRequest) {
   try {
     const revRaw = request.nextUrl.searchParams.get("rev");
     const clientRev = revRaw ? Number(revRaw) : -1;
-    const payload = dbGetSyncPayloadForUser(
+    const payload = await dbGetSyncPayloadForUser(
       user,
       Number.isFinite(clientRev) ? clientRev : -1
     );
@@ -44,7 +44,7 @@ export async function POST(request: NextRequest) {
         { status: 400 }
       );
     }
-    const payload = dbHydrateFromClientForUser(parsed.data, user);
+    const payload = await dbHydrateFromClientForUser(parsed.data, user);
     return NextResponse.json(payload);
   } catch (err) {
     console.error("POST /api/sync error:", err);

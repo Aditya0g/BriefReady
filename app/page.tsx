@@ -18,9 +18,10 @@ export default function LandingPage() {
   const router = useRouter();
   const { session, authReady, continueAsGuest } = useApp();
 
-  const handleStartAs = (role: "giver" | "doer") => {
+  const handleStartAs = async (role: "giver" | "doer") => {
     if (!session) {
-      continueAsGuest(role);
+      const guest = await continueAsGuest(role);
+      if (!guest) return;
     }
     router.push(role === "giver" ? "/request/new" : "/dashboard");
   };
