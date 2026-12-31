@@ -469,7 +469,7 @@ export default function SharedClient() {
               </Button>
               <Link
                 href={signInNextHref}
-                className="inline-flex items-center justify-center gap-2 min-h-[48px] px-6 rounded-full text-[15.5px] font-medium bg-[var(--accent)] text-white hover:bg-[var(--accent-hover)] transition-hig"
+                className="inline-flex items-center justify-center gap-2 min-h-[48px] px-6 rounded-full text-[15.5px] font-medium bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] transition-hig"
               >
                 <span>Sign In to Continue</span>
                 <ArrowRight className="w-4 h-4" aria-hidden="true" />

@@ -81,7 +81,7 @@ export default function ExplorePage() {
           />
           <button
             type="submit"
-            className="absolute right-1.5 h-[36px] px-4 rounded-full bg-[var(--accent)] text-white text-[13.5px] font-medium hover:bg-[var(--accent-hover)] transition-hig cursor-pointer"
+            className="absolute right-1.5 h-[36px] px-4 rounded-full bg-[var(--accent)] text-[var(--on-accent)] text-[13.5px] font-medium hover:bg-[var(--accent-hover)] transition-hig cursor-pointer"
           >
             Search
           </button>

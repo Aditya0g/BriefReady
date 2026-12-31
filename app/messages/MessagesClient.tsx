@@ -678,7 +678,7 @@ export default function MessagesClient() {
                         <div
                           className={`max-w-[84%] rounded-[16px] px-3.5 py-2.5 text-[14px] leading-relaxed space-y-2 ${
                             isMe
-                              ? "bg-[var(--accent)] text-white"
+                              ? "bg-[linear-gradient(180deg,var(--accent),var(--accent-2))] text-[var(--on-accent)]"
                               : "bg-[var(--surface)] border border-[var(--separator)] text-[var(--label)]"
                           }`}
                         >
@@ -711,7 +711,7 @@ export default function MessagesClient() {
                                 }
                                 className={`flex items-center gap-2 px-2.5 py-1.5 rounded-[10px] text-[12.5px] hover:opacity-90 ${
                                   isMe
-                                    ? "bg-white/15 text-white"
+                                    ? "bg-black/10 text-[var(--on-accent)]"
                                     : "bg-[var(--surface-2)] text-[var(--accent)]"
                                 }`}
                               >
@@ -727,7 +727,7 @@ export default function MessagesClient() {
                               <div
                                 className={`flex items-center gap-2 px-2.5 py-1.5 rounded-[10px] text-[12.5px] ${
                                   isMe
-                                    ? "bg-white/15 text-white"
+                                    ? "bg-black/10 text-[var(--on-accent)]"
                                     : "bg-[var(--surface-2)] text-[var(--label)]"
                                 }`}
                               >
@@ -747,7 +747,7 @@ export default function MessagesClient() {
                               href={`/workspace/${msg.linkedBrief.id}`}
                               className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-[10px] text-[12.5px] ${
                                 isMe
-                                  ? "bg-white/15 text-white hover:bg-white/25"
+                                  ? "bg-black/10 text-[var(--on-accent)] hover:bg-black/15"
                                   : "bg-[var(--accent-soft)] text-[var(--accent)] hover:opacity-90"
                               }`}
                             >
@@ -765,7 +765,7 @@ export default function MessagesClient() {
                             <div
                               className={`rounded-[12px] p-3 space-y-2 ${
                                 isMe
-                                  ? "bg-white/15 text-white"
+                                  ? "bg-black/10 text-[var(--on-accent)]"
                                   : "bg-[var(--surface-2)] border border-[var(--separator)] text-[var(--label)]"
                               }`}
                             >
@@ -785,8 +785,8 @@ export default function MessagesClient() {
                                 href={`/workspace/${msg.questionsCard.briefId}?role=giver`}
                                 className={`inline-flex items-center px-2.5 py-1 rounded-full text-[12px] font-semibold ${
                                   isMe
-                                    ? "bg-white text-[var(--accent)]"
-                                    : "bg-[var(--accent)] text-white"
+                                    ? "bg-[var(--on-accent)] text-[var(--accent)]"
+                                    : "bg-[var(--accent)] text-[var(--on-accent)]"
                                 }`}
                               >
                                 Answer Questions
@@ -798,7 +798,7 @@ export default function MessagesClient() {
                             <div
                               className={`rounded-[12px] p-3 space-y-2 ${
                                 isMe
-                                  ? "bg-white/15 text-white"
+                                  ? "bg-black/10 text-[var(--on-accent)]"
                                   : "bg-[var(--surface-2)] border border-[var(--separator)] text-[var(--label)]"
                               }`}
                             >
@@ -840,7 +840,7 @@ export default function MessagesClient() {
                                       onClick={() =>
                                         void handleOfferAction(msg.id, "accept")
                                       }
-                                      className="px-2.5 py-1 rounded-full bg-[var(--accent)] text-white text-[12px] font-semibold hover:opacity-90 cursor-pointer"
+                                      className="px-2.5 py-1 rounded-full bg-[var(--accent)] text-[var(--on-accent)] text-[12px] font-semibold hover:opacity-90 cursor-pointer"
                                     >
                                       Accept &amp; Start
                                     </button>
@@ -878,7 +878,7 @@ export default function MessagesClient() {
                                       };
                                       setShareProposalBrief(shareable);
                                     }}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/20 text-white text-[11.5px] font-semibold hover:bg-white/30 cursor-pointer"
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-black/10 text-[var(--on-accent)] text-[11.5px] font-semibold hover:bg-black/15 cursor-pointer"
                                   >
                                     <Share2 className="w-3 h-3" aria-hidden="true" />
                                     Share Offer Link
@@ -896,7 +896,7 @@ export default function MessagesClient() {
                             <div
                               className={`rounded-[12px] p-3 space-y-2 ${
                                 isMe
-                                  ? "bg-white/15 text-white"
+                                  ? "bg-black/10 text-[var(--on-accent)]"
                                   : "bg-[var(--surface-2)] border border-[var(--separator)] text-[var(--label)]"
                               }`}
                             >
@@ -922,7 +922,7 @@ export default function MessagesClient() {
                                         }
                                         className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11.5px] font-medium ${
                                           isMe
-                                            ? "bg-white/20 text-white"
+                                            ? "bg-black/10 text-[var(--on-accent)]"
                                             : "bg-[var(--surface)] border border-[var(--separator)] text-[var(--accent)]"
                                         }`}
                                       >
@@ -965,7 +965,7 @@ export default function MessagesClient() {
                                         );
                                         if (ok) showToast("Delivery approved", "success");
                                       }}
-                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--accent)] text-white text-[12px] font-semibold cursor-pointer"
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--accent)] text-[var(--on-accent)] text-[12px] font-semibold cursor-pointer"
                                     >
                                       <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
                                       Approve

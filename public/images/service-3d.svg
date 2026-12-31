@@ -1,29 +1,29 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500" width="800" height="500">
   <defs>
     <linearGradient id="bg-3d" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#E9ECEF"/>
-      <stop offset="55%" stop-color="#F6F7F9"/>
-      <stop offset="100%" stop-color="#DFE4EA"/>
+      <stop offset="0%" stop-color="#0B1226"/>
+      <stop offset="55%" stop-color="#101A33"/>
+      <stop offset="100%" stop-color="#0A1024"/>
     </linearGradient>
     <linearGradient id="cube-top" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#FFFFFF"/>
-      <stop offset="100%" stop-color="#E5E9F0"/>
+      <stop offset="0%" stop-color="#111B36"/>
+      <stop offset="100%" stop-color="#22304F"/>
     </linearGradient>
     <linearGradient id="cube-left" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#CBD2DC"/>
-      <stop offset="100%" stop-color="#9AA5B4"/>
+      <stop offset="0%" stop-color="#2C3D63"/>
+      <stop offset="100%" stop-color="#5B6E96"/>
     </linearGradient>
     <linearGradient id="cube-right" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0%" stop-color="#3B4252"/>
-      <stop offset="100%" stop-color="#1D1D1F"/>
+      <stop offset="100%" stop-color="#F3F6FF"/>
     </linearGradient>
     <radialGradient id="floor-sh" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#1D1D1F" stop-opacity="0.22"/>
-      <stop offset="100%" stop-color="#1D1D1F" stop-opacity="0"/>
+      <stop offset="0%" stop-color="#F3F6FF" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#F3F6FF" stop-opacity="0"/>
     </radialGradient>
     <linearGradient id="sphere-3d" x1="0.28" y1="0.22" x2="0.82" y2="0.85">
       <stop offset="0%" stop-color="#60B0FF"/>
-      <stop offset="55%" stop-color="#0071E3"/>
+      <stop offset="55%" stop-color="#5DF0A8"/>
       <stop offset="100%" stop-color="#003D82"/>
     </linearGradient>
   </defs>
@@ -38,9 +38,9 @@
 
   <!-- Anodized top dial & accent sphere -->
   <ellipse cx="364" cy="216" rx="64" ry="34" fill="#F0F2F5" stroke="#D1D5DB" stroke-width="2"/>
-  <ellipse cx="364" cy="212" rx="46" ry="24" fill="#1D1D1F"/>
+  <ellipse cx="364" cy="212" rx="46" ry="24" fill="#F3F6FF"/>
   <circle cx="496" cy="186" r="52" fill="url(#sphere-3d)"/>
-  <ellipse cx="478" cy="166" rx="18" ry="11" fill="#FFFFFF" opacity="0.45" transform="rotate(-24 478 166)"/>
+  <ellipse cx="478" cy="166" rx="18" ry="11" fill="#111B36" opacity="0.45" transform="rotate(-24 478 166)"/>
   <!-- Hardware LED strip -->
-  <line x1="428" y1="330" x2="544" y2="270" stroke="#2997FF" stroke-width="5" stroke-linecap="round"/>
+  <line x1="428" y1="330" x2="544" y2="270" stroke="#5DF0A8" stroke-width="5" stroke-linecap="round"/>
 </svg>

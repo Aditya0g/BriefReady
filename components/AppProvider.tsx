@@ -198,11 +198,13 @@ const AppContext = createContext<AppContextValue | null>(null);
 function applyThemeToDom(theme: ThemeMode) {
   if (typeof document === "undefined") return;
   const root = document.documentElement;
+  let resolved: "light" | "dark" = theme === "light" ? "light" : "dark";
   if (theme === "system") {
-    root.removeAttribute("data-theme");
-  } else {
-    root.setAttribute("data-theme", theme);
+    resolved = window.matchMedia("(prefers-color-scheme: light)").matches
+      ? "light"
+      : "dark";
   }
+  root.setAttribute("data-theme", resolved);
 }
 
 function userKey(userId: string, suffix: string): string {
@@ -425,7 +427,7 @@ function mergeClientThreads(
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [session, setSessionState] = useState<UserSession | null>(null);
   const [authReady, setAuthReady] = useState(false);
-  const [settings, setSettingsState] = useState<AppSettings>({ theme: "system" });
+  const [settings, setSettingsState] = useState<AppSettings>({ theme: "dark" });
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const [briefs, setBriefs] = useState<Brief[]>([]);

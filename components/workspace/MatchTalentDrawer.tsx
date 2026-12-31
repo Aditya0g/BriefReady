@@ -162,7 +162,7 @@ export function MatchTalentDrawer({
                         brief ? `?briefId=${encodeURIComponent(brief.id)}` : ""
                       }`}
                       onClick={onClose}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[var(--accent)] text-white text-[12.5px] font-medium hover:bg-[var(--accent-hover)] transition-hig"
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[var(--accent)] text-[var(--on-accent)] text-[12.5px] font-medium hover:bg-[var(--accent-hover)] transition-hig"
                     >
                       Hire with Brief
                       <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />

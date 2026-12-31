@@ -166,7 +166,7 @@ export default function CheckoutClient() {
               key={n}
               className={`px-3 py-1 rounded-full ${
                 step === n
-                  ? "bg-[var(--accent)] text-white"
+                  ? "bg-[var(--accent)] text-[var(--on-accent)]"
                   : step > n
                   ? "bg-[var(--status-confirmed-bg)] text-[var(--status-confirmed-fg)]"
                   : "bg-[var(--separator)] text-[var(--label-3)]"
@@ -194,7 +194,7 @@ export default function CheckoutClient() {
           <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
             <Link
               href="/orders"
-              className="inline-flex items-center justify-center h-[42px] px-5 rounded-full bg-[var(--accent)] text-white text-[14px] font-medium hover:bg-[var(--accent-hover)] transition-hig"
+              className="inline-flex items-center justify-center h-[42px] px-5 rounded-full bg-[var(--accent)] text-[var(--on-accent)] text-[14px] font-medium hover:bg-[var(--accent-hover)] transition-hig"
             >
               View Orders
             </Link>

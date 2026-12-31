@@ -320,7 +320,7 @@ export default function ServiceDetailClient() {
 
             <Link
               href={`/checkout/${service.id}?tier=${tierKey}`}
-              className="w-full inline-flex items-center justify-center gap-1.5 h-[44px] rounded-full bg-[var(--accent)] text-white text-[14.5px] font-medium hover:bg-[var(--accent-hover)] transition-hig focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+              className="w-full inline-flex items-center justify-center gap-1.5 h-[44px] rounded-full bg-[var(--accent)] text-[var(--on-accent)] text-[14.5px] font-medium hover:bg-[var(--accent-hover)] transition-hig focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
             >
               <span>Continue (${tier.price})</span>
               <ArrowRight className="w-4 h-4" aria-hidden="true" />
